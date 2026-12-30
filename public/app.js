@@ -1929,16 +1929,16 @@ messageInput.addEventListener('keydown', (e) => {
   }
 });
 
-composerForm.addEventListener('submit', (e) => {
+composerForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!state.activeChat) return;
   const content = messageInput.value.trim();
   const imageData = state.chatImageData;
   if (!content && !imageData) return;
-  if (state.ws?.readyState !== WebSocket.OPEN) return;
 
   const clientTempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const replyToId = state.replyTo?.id || null;
+  const target = { ...state.activeChat };
 
   state.messages.push({
     id: null,
@@ -1957,30 +1957,6 @@ composerForm.addEventListener('submit', (e) => {
   });
   renderMessages(true);
 
-  if (state.activeChat.type === 'dm') {
-    state.ws.send(
-      JSON.stringify({
-        type: 'dm:send',
-        receiverId: state.activeChat.id,
-        content,
-        imageData,
-        replyToId,
-        clientTempId,
-      })
-    );
-  } else {
-    state.ws.send(
-      JSON.stringify({
-        type: 'group:send',
-        groupId: state.activeChat.id,
-        content,
-        imageData,
-        replyToId,
-        clientTempId,
-      })
-    );
-  }
-
   messageInput.value = '';
   messageInput.style.height = 'auto';
   state.chatImageData = null;
@@ -1989,6 +1965,48 @@ composerForm.addEventListener('submit', (e) => {
   renderReplyBar();
   sendTyping(false);
   clearTimeout(state.typingTimer);
+
+  if (state.ws?.readyState === WebSocket.OPEN) {
+    if (target.type === 'dm') {
+      state.ws.send(
+        JSON.stringify({
+          type: 'dm:send',
+          receiverId: target.id,
+          content,
+          imageData,
+          replyToId,
+          clientTempId,
+        })
+      );
+    } else {
+      state.ws.send(
+        JSON.stringify({
+          type: 'group:send',
+          groupId: target.id,
+          content,
+          imageData,
+          replyToId,
+          clientTempId,
+        })
+      );
+    }
+  } else {
+    // Automatic REST fallback if WebSocket is connecting or blocked by proxy
+    try {
+      const endpoint =
+        target.type === 'dm'
+          ? `/api/messages/dm/${target.id}`
+          : `/api/messages/group/${target.id}`;
+      const { message } = await api(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ content, imageData, replyToId }),
+      });
+      appendOrUpdateMessage(message, clientTempId);
+      renderChatList();
+    } catch {
+      // ignore
+    }
+  }
 });
 
 // ---------- Emoji Picker ----------
