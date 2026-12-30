@@ -50,7 +50,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '6mb' }));
 app.get('/healthz', async (req, res) =>
-  res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local', admin_configured: Boolean(String(process.env.ADMIN_USERNAME || '').trim()) })
+  res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local', admin_configured: Boolean(String(process.env.ADMIN_USERNAME || '').trim()), admin_username_length: String(process.env.ADMIN_USERNAME || '').trim().replace(/\s+/g, ' ').length })
 );
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -1236,8 +1236,8 @@ app.post('/api/reports', requireAuth, async (req, res) => {
 // Admin is whoever's username matches the ADMIN_USERNAME environment
 // variable on Render (case-insensitive, surrounding spaces ignored).
 function isAdminUsername(username) {
-  const adminUsername = String(process.env.ADMIN_USERNAME || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  return Boolean(adminUsername) && String(username || '').trim().replace(/\s+/g, ' ').toLowerCase() === adminUsername;
+  const adminUsername = String(process.env.ADMIN_USERNAME || '').replace(/\s+/g, '').toLowerCase();
+  return Boolean(adminUsername) && String(username || '').replace(/\s+/g, '').toLowerCase() === adminUsername;
 }
 
 function requireAdmin(req, res, next) {
