@@ -24,6 +24,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '6mb' }));
+app.get('/healthz', (req, res) => res.json({ ok: true }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Map<userId, Set<WebSocket>>
@@ -63,6 +64,18 @@ function extractToken(req) {
     return auth.slice(7).trim();
   }
   return null;
+}
+
+// The browser sends replyToId: null for a normal (non-reply) message.
+// Number(null) is 0, and inserting reply_to_id = 0 violates the foreign key,
+// which used to fail every normal message and crash the WebSocket handler.
+// Only a positive id of a message that actually exists is a valid reply target.
+function parseReplyToId(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const exists = db.prepare('SELECT id FROM messages WHERE id = ?').get(id);
+  return exists ? id : null;
 }
 
 function requireAuth(req, res, next) {
@@ -404,7 +417,7 @@ app.post('/api/messages/dm/:friendId', requireAuth, (req, res) => {
     typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
       ? req.body.imageData
       : null;
-  const replyToId = Number.isInteger(Number(req.body?.replyToId)) ? Number(req.body.replyToId) : null;
+  const replyToId = parseReplyToId(req.body?.replyToId);
   if (!Number.isInteger(friendId) || friendId <= 0 || (!content && !imageData) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
@@ -544,7 +557,7 @@ app.post('/api/messages/group/:groupId', requireAuth, (req, res) => {
     typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
       ? req.body.imageData
       : null;
-  const replyToId = Number.isInteger(Number(req.body?.replyToId)) ? Number(req.body.replyToId) : null;
+  const replyToId = parseReplyToId(req.body?.replyToId);
   if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
@@ -989,6 +1002,14 @@ app.get('/api/music/search', requireAuth, async (req, res) => {
   }
 });
 
+// Return JSON errors (never an HTML stack page) and keep the server alive.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error('Request error:', err);
+  if (res.headersSent) return;
+  res.status(err.status || 500).json({ error: 'Server error. Please try again.' });
+});
+
 // --- HTTP + WebSocket Server ---
 
 const server = http.createServer(app);
@@ -1037,6 +1058,7 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
+    try {
     if (msg.type === 'dm:send') {
       const receiverId = Number(msg.receiverId);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
@@ -1044,7 +1066,7 @@ wss.on('connection', (ws, req) => {
         typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
           ? msg.imageData
           : null;
-      const replyToId = Number.isInteger(Number(msg.replyToId)) ? Number(msg.replyToId) : null;
+      const replyToId = parseReplyToId(msg.replyToId);
       if (!Number.isInteger(receiverId) || receiverId <= 0 || (!content && !imageData) || content.length > 4000) {
         return;
       }
@@ -1093,7 +1115,7 @@ wss.on('connection', (ws, req) => {
         typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
           ? msg.imageData
           : null;
-      const replyToId = Number.isInteger(Number(msg.replyToId)) ? Number(msg.replyToId) : null;
+      const replyToId = parseReplyToId(msg.replyToId);
       if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
         return;
       }
@@ -1194,6 +1216,19 @@ wss.on('connection', (ws, req) => {
       for (const tid of targetIds) {
         sendToUser(tid, { type: 'message:unsent', messageId, deleted_at: deletedAt });
       }
+    }
+    } catch (err) {
+      // One bad message must never take the whole chat server down.
+      console.error('WebSocket message error:', err);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'message:error',
+            clientTempId: msg.clientTempId || null,
+            error: 'Message could not be sent. Please try again.',
+          })
+        );
+      } catch {}
     }
   });
 

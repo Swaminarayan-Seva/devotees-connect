@@ -507,6 +507,14 @@ function handleWsEvent(ev) {
       }
     }
     renderChatList();
+  } else if (ev.type === 'message:error') {
+    // Server rejected the message: remove the optimistic copy instead of
+    // leaving it looking sent when the other person never received it.
+    if (ev.clientTempId) {
+      state.messages = state.messages.filter((m) => m.clientTempId !== ev.clientTempId);
+      renderMessages();
+    }
+    alert(ev.error || 'Message could not be sent. Please try again.');
   } else if (ev.type === 'dm:read') {
     if (state.activeChat?.type === 'dm' && state.activeChat.id === ev.readerId) {
       for (const m of state.messages) {
@@ -2003,8 +2011,10 @@ composerForm.addEventListener('submit', async (e) => {
       });
       appendOrUpdateMessage(message, clientTempId);
       renderChatList();
-    } catch {
-      // ignore
+    } catch (err) {
+      state.messages = state.messages.filter((m) => m.clientTempId !== clientTempId);
+      renderMessages();
+      alert(err.message || 'Message could not be sent. Please check your connection and try again.');
     }
   }
 });

@@ -5,6 +5,7 @@ services:
     plan: free
     buildCommand: npm install
     startCommand: node src/server.js
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: 24.14.0
