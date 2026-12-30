@@ -396,6 +396,36 @@ app.get('/api/messages/dm/:friendId', requireAuth, (req, res) => {
   });
 });
 
+app.post('/api/messages/dm/:friendId', requireAuth, (req, res) => {
+  const meId = req.user.id;
+  const friendId = Number(req.params.friendId);
+  const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+  const imageData =
+    typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
+      ? req.body.imageData
+      : null;
+  const replyToId = Number.isInteger(Number(req.body?.replyToId)) ? Number(req.body.replyToId) : null;
+  if (!Number.isInteger(friendId) || friendId <= 0 || (!content && !imageData) || content.length > 4000) {
+    return res.status(400).json({ error: 'Invalid message.' });
+  }
+  const receiver = db.prepare('SELECT id FROM users WHERE id = ?').get(friendId);
+  if (!receiver) return res.status(404).json({ error: 'User not found.' });
+
+  const ts = Date.now();
+  const info = db
+    .prepare(
+      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?)`
+    )
+    .run(meId, friendId, content, imageData, replyToId, ts);
+
+  const saved = getMessageById(Number(info.lastInsertRowid), meId);
+  if (friendId !== meId) {
+    sendToUser(friendId, { type: 'dm:new', message: saved });
+  }
+  res.status(201).json({ message: saved });
+});
+
 app.post('/api/groups', requireAuth, (req, res) => {
   const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (rawName.length < 2 || rawName.length > 40) {
@@ -504,6 +534,41 @@ app.get('/api/messages/group/:groupId', requireAuth, (req, res) => {
     group: { ...group, members },
     messages: rows.map((r) => formatMessageRow(r, meId)),
   });
+});
+
+app.post('/api/messages/group/:groupId', requireAuth, (req, res) => {
+  const meId = req.user.id;
+  const groupId = Number(req.params.groupId);
+  const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+  const imageData =
+    typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
+      ? req.body.imageData
+      : null;
+  const replyToId = Number.isInteger(Number(req.body?.replyToId)) ? Number(req.body.replyToId) : null;
+  if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
+    return res.status(400).json({ error: 'Invalid message.' });
+  }
+  const isMember = db
+    .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
+    .get(groupId, meId);
+  if (!isMember) return res.status(403).json({ error: 'Not a member of this group.' });
+
+  const ts = Date.now();
+  const info = db
+    .prepare(
+      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?)`
+    )
+    .run(meId, groupId, content, imageData, replyToId, ts);
+
+  const saved = getMessageById(Number(info.lastInsertRowid), meId);
+  const members = db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
+  for (const m of members) {
+    if (m.user_id !== meId) {
+      sendToUser(m.user_id, { type: 'group:new', message: saved });
+    }
+  }
+  res.status(201).json({ message: saved });
 });
 
 app.delete('/api/chats/dm/:friendId', requireAuth, (req, res) => {
@@ -928,6 +993,16 @@ app.get('/api/music/search', requireAuth, async (req, res) => {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
+
+// Keep WebSocket connections alive behind cloud proxies (Render)
+const wsHeartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.ping();
+    }
+  }
+}, 25000);
+wsHeartbeat.unref();
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
