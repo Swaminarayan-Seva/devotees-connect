@@ -118,6 +118,11 @@ function initDb() {
     text TEXT NOT NULL DEFAULT '',
     bg_gradient TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #007a64, #00a884)',
     image_data TEXT,
+    song_id TEXT,
+    song_title TEXT,
+    song_start REAL,
+    song_end REAL,
+    filter_name TEXT NOT NULL DEFAULT 'normal',
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   );
@@ -134,6 +139,11 @@ function initDb() {
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     caption TEXT NOT NULL DEFAULT '',
     image_data TEXT,
+    song_id TEXT,
+    song_title TEXT,
+    song_start REAL,
+    song_end REAL,
+    filter_name TEXT NOT NULL DEFAULT 'normal',
     created_at INTEGER NOT NULL
   );
 
@@ -198,9 +208,13 @@ function initDb() {
         ['messages', 'deleted_at', 'ALTER TABLE messages ADD COLUMN deleted_at INTEGER'],
         ['stories', 'song_id', 'ALTER TABLE stories ADD COLUMN song_id TEXT'],
         ['stories', 'song_title', 'ALTER TABLE stories ADD COLUMN song_title TEXT'],
+        ['stories', 'song_start', 'ALTER TABLE stories ADD COLUMN song_start REAL'],
+        ['stories', 'song_end', 'ALTER TABLE stories ADD COLUMN song_end REAL'],
         ['stories', 'filter_name', "ALTER TABLE stories ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal'"],
         ['posts', 'song_id', 'ALTER TABLE posts ADD COLUMN song_id TEXT'],
         ['posts', 'song_title', 'ALTER TABLE posts ADD COLUMN song_title TEXT'],
+        ['posts', 'song_start', 'ALTER TABLE posts ADD COLUMN song_start REAL'],
+        ['posts', 'song_end', 'ALTER TABLE posts ADD COLUMN song_end REAL'],
         ['posts', 'filter_name', "ALTER TABLE posts ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal'"],
         ['users', 'avatar_data', 'ALTER TABLE users ADD COLUMN avatar_data TEXT'],
       ];

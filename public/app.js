@@ -43,11 +43,11 @@ const state = {
   chatImageData: null,
   postImageData: null,
   postFilter: 'normal',
-  postSong: null, // { id, title }
+  postSong: null, // { id, title, start, end }
   draftAvatarData: undefined, // undefined = unchanged, null = removed, string = new DP
   storyImageData: null,
   storyFilter: 'normal',
-  storySong: null, // { id, title }
+  storySong: null, // { id, title, start, end }
   storyBg: STORY_GRADIENTS[0],
   storyMuted: false,
   playingPostId: null,
@@ -167,6 +167,20 @@ const musicPickerModal = document.getElementById('music-picker-modal');
 const musicSearchForm = document.getElementById('music-search-form');
 const musicSearchInput = document.getElementById('music-search-input');
 const musicResultsList = document.getElementById('music-results-list');
+const musicTrimPanel = document.getElementById('music-trim-panel');
+const musicTrimTitle = document.getElementById('music-trim-title');
+const musicPlayPauseBtn = document.getElementById('music-playpause-btn');
+const musicBackBtn = document.getElementById('music-back-btn');
+const musicForwardBtn = document.getElementById('music-forward-btn');
+const musicSeekSlider = document.getElementById('music-seek-slider');
+const musicCurrentTime = document.getElementById('music-current-time');
+const musicTotalTime = document.getElementById('music-total-time');
+const musicTrimStartSlider = document.getElementById('music-trim-start-slider');
+const musicTrimEndSlider = document.getElementById('music-trim-end-slider');
+const musicTrimStartInput = document.getElementById('music-trim-start-input');
+const musicTrimEndInput = document.getElementById('music-trim-end-input');
+const musicTrimDuration = document.getElementById('music-trim-duration');
+const musicUseTrimBtn = document.getElementById('music-use-trim-btn');
 
 const profileModal = document.getElementById('profile-modal');
 const profileModalBody = document.getElementById('profile-modal-body');
@@ -178,6 +192,11 @@ const groupFriendsList = document.getElementById('group-friends-list');
 const groupError = document.getElementById('group-error');
 
 const bioModal = document.getElementById('bio-modal');
+const navAdminBtn = document.getElementById('nav-admin');
+const adminModal = document.getElementById('admin-modal');
+const adminError = document.getElementById('admin-error');
+const adminReportsList = document.getElementById('admin-reports-list');
+const adminUsersList = document.getElementById('admin-users-list');
 const bioForm = document.getElementById('bio-form');
 const bioInput = document.getElementById('bio-input');
 const dpSettingsPreview = document.getElementById('dp-settings-preview');
@@ -435,6 +454,7 @@ function renderMe() {
   meUsername.textContent = state.me.username;
   meBio.textContent = state.me.bio || 'Jay Swaminarayan! Happy to connect.';
   setAvatarContent(postMeAvatar, state.me.username, state.me.avatar_color, state.me.avatar_data);
+  if (navAdminBtn) navAdminBtn.classList.toggle('hidden', !state.me.is_admin);
 }
 
 function switchNav(tab) {
@@ -770,12 +790,29 @@ function renderStoriesStrips() {
   });
 }
 
+function formatSongTime(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function songTrimLabel(song) {
+  if (!song) return '';
+  const start = Number(song.start);
+  const end = Number(song.end);
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+    return `${song.title} (${formatSongTime(start)}–${formatSongTime(end)})`;
+  }
+  return song.title;
+}
+
 function syncSongLabel(target) {
   const song = target === 'post' ? state.postSong : state.storySong;
   const lbl = target === 'post' ? postSongLabel : storySongLabel;
   const clr = target === 'post' ? postSongClearBtn : storySongClearBtn;
   if (song) {
-    lbl.textContent = song.title;
+    lbl.textContent = songTrimLabel(song);
     if (target === 'post') lbl.style.color = 'var(--text-primary)';
     clr.classList.remove('hidden');
   } else {
@@ -783,6 +820,88 @@ function syncSongLabel(target) {
     if (target === 'post') lbl.style.color = 'var(--text-secondary)';
     clr.classList.add('hidden');
   }
+}
+
+// --- Music picker trim / seek state ---
+let musicPickerSong = null; // { id, title, artist }
+let musicDuration = 30; // iTunes previews are about 30s until metadata loads
+let musicTrimStart = 0;
+let musicTrimEnd = 30;
+let musicSeekDragging = false;
+
+function clampMusicTrim() {
+  musicDuration = Math.max(1, Number(musicDuration) || 30);
+  musicTrimStart = Math.min(Math.max(0, Number(musicTrimStart) || 0), Math.max(0, musicDuration - 1));
+  musicTrimEnd = Math.min(Math.max(musicTrimStart + 1, Number(musicTrimEnd) || musicDuration), musicDuration);
+}
+
+function syncMusicTrimControls() {
+  clampMusicTrim();
+  musicTrimStartSlider.max = String(Math.max(0, musicDuration - 1));
+  musicTrimEndSlider.max = String(musicDuration);
+  musicSeekSlider.max = String(musicDuration);
+  musicTrimStartSlider.value = String(musicTrimStart);
+  musicTrimEndSlider.value = String(musicTrimEnd);
+  musicTrimStartInput.value = String(Math.round(musicTrimStart * 10) / 10);
+  musicTrimEndInput.value = String(Math.round(musicTrimEnd * 10) / 10);
+  musicTotalTime.textContent = formatSongTime(musicDuration);
+  musicTrimDuration.textContent =
+    `Selected portion: ${formatSongTime(musicTrimStart)}–${formatSongTime(musicTrimEnd)} ` +
+    `(${formatSongTime(musicTrimEnd - musicTrimStart)})`;
+}
+
+function applyMusicTrim(previewFromStart = false) {
+  clampMusicTrim();
+  syncMusicTrimControls();
+  if (musicPickerSong && window.musicPlayer.currentSongId === musicPickerSong.id) {
+    window.musicPlayer.setTrim(musicTrimStart, musicTrimEnd);
+    if (previewFromStart) {
+      window.musicPlayer.seekTo(musicTrimStart, { keepPlaying: true });
+      if (!window.musicPlayer.playing) window.musicPlayer.resume();
+    }
+  }
+}
+
+function updateMusicPlayerUi(playerState) {
+  if (!musicPickerSong || !playerState || playerState.songId !== musicPickerSong.id) return;
+  if (playerState.duration && Number.isFinite(playerState.duration)) {
+    const wasDefaultEnd = Math.abs(musicTrimEnd - musicDuration) < 0.6;
+    musicDuration = playerState.duration;
+    if (wasDefaultEnd || musicTrimEnd > musicDuration) musicTrimEnd = musicDuration;
+    syncMusicTrimControls();
+    // Keep the player's loop end in step with the real preview duration.
+    if (window.musicPlayer.trimEnd !== musicTrimEnd) {
+      window.musicPlayer.setTrim(musicTrimStart, musicTrimEnd);
+    }
+  }
+  if (!musicSeekDragging) {
+    musicSeekSlider.value = String(Math.min(playerState.currentTime || 0, musicDuration));
+  }
+  musicCurrentTime.textContent = formatSongTime(playerState.currentTime || 0);
+  musicPlayPauseBtn.textContent = playerState.playing ? '⏸ Pause' : '▶ Play';
+  musicResultsList.querySelectorAll('.music-play-btn').forEach((btn) => {
+    btn.textContent =
+      btn.dataset.songId === musicPickerSong.id && playerState.playing ? '⏸' : '▶';
+  });
+}
+
+if (window.musicPlayer) {
+  window.musicPlayer.onStateChange = updateMusicPlayerUi;
+}
+
+function selectMusicForTrim(song) {
+  musicPickerSong = { id: song.id, title: song.title, artist: song.artist };
+  musicDuration = 30;
+  musicTrimStart = 0;
+  musicTrimEnd = 30;
+  musicTrimTitle.textContent = `🎵 ${song.title} — ${song.artist}`;
+  musicTrimPanel.classList.remove('hidden');
+  syncMusicTrimControls();
+  musicSeekSlider.value = '0';
+  musicCurrentTime.textContent = '0:00';
+  window.musicPlayer.play(song.id, { start: musicTrimStart, end: musicTrimEnd });
+  musicPlayPauseBtn.textContent = '⏸ Pause';
+  musicTrimPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 async function searchSongs(query) {
@@ -839,35 +958,30 @@ function renderMusicResults(list) {
 
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
-    playBtn.className = 'btn-secondary btn-sm';
-    playBtn.textContent = window.musicPlayer.currentSongId === s.id ? '⏸' : '▶';
+    playBtn.className = 'btn-secondary btn-sm music-play-btn';
+    playBtn.dataset.songId = s.id;
+    playBtn.textContent =
+      window.musicPlayer.currentSongId === s.id && window.musicPlayer.playing ? '⏸' : '▶';
     playBtn.addEventListener('click', () => {
-      if (window.musicPlayer.currentSongId === s.id) {
-        window.musicPlayer.stop();
-        playBtn.textContent = '▶';
+      if (musicPickerSong && musicPickerSong.id === s.id && window.musicPlayer.currentSongId === s.id) {
+        window.musicPlayer.toggle();
       } else {
-        window.musicPlayer.play(s.id);
-        musicResultsList.querySelectorAll('.music-play-btn').forEach((b) => (b.textContent = '▶'));
-        playBtn.textContent = '⏸';
+        selectMusicForTrim(s);
       }
     });
-    playBtn.classList.add('music-play-btn');
 
     const useBtn = document.createElement('button');
     useBtn.type = 'button';
     useBtn.className = 'btn-primary btn-sm';
-    useBtn.textContent = 'Use';
+    useBtn.textContent = 'Select';
+    useBtn.title = 'Select and trim this song';
     useBtn.addEventListener('click', () => {
-      window.musicPlayer.stop();
-      const chosen = { id: s.id, title: `${s.title} — ${s.artist}` };
-      if (state.musicPickerTarget === 'post') {
-        state.postSong = chosen;
-        syncSongLabel('post');
+      if (musicPickerSong && musicPickerSong.id === s.id) {
+        musicTrimPanel.classList.remove('hidden');
+        musicTrimPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       } else {
-        state.storySong = chosen;
-        syncSongLabel('story');
+        selectMusicForTrim(s);
       }
-      musicPickerModal.classList.add('hidden');
     });
 
     row.append(meta, playBtn, useBtn);
@@ -877,6 +991,8 @@ function renderMusicResults(list) {
 
 function openMusicPicker(target) {
   state.musicPickerTarget = target;
+  musicPickerSong = null;
+  musicTrimPanel.classList.add('hidden');
   musicPickerModal.classList.remove('hidden');
   musicSearchInput.value = '';
   searchSongs('swaminarayan bhajan');
@@ -895,6 +1011,68 @@ storySongClearBtn.addEventListener('click', () => {
 
 document.getElementById('music-picker-close').addEventListener('click', () => {
   window.musicPlayer.stop();
+  musicPickerModal.classList.add('hidden');
+});
+
+musicPlayPauseBtn.addEventListener('click', () => {
+  if (!musicPickerSong) return;
+  if (window.musicPlayer.currentSongId !== musicPickerSong.id) {
+    window.musicPlayer.play(musicPickerSong.id, { start: musicTrimStart, end: musicTrimEnd });
+  } else {
+    window.musicPlayer.toggle();
+  }
+});
+musicBackBtn.addEventListener('click', () => window.musicPlayer.seekBy(-10));
+musicForwardBtn.addEventListener('click', () => window.musicPlayer.seekBy(10));
+
+musicSeekSlider.addEventListener('pointerdown', () => {
+  musicSeekDragging = true;
+});
+musicSeekSlider.addEventListener('pointerup', () => {
+  musicSeekDragging = false;
+});
+musicSeekSlider.addEventListener('input', () => {
+  const target = Number(musicSeekSlider.value);
+  musicCurrentTime.textContent = formatSongTime(target);
+  window.musicPlayer.seekTo(target, { keepPlaying: true });
+});
+
+musicTrimStartSlider.addEventListener('input', () => {
+  musicTrimStart = Number(musicTrimStartSlider.value);
+  applyMusicTrim(false);
+});
+musicTrimStartSlider.addEventListener('change', () => applyMusicTrim(true));
+musicTrimEndSlider.addEventListener('input', () => {
+  musicTrimEnd = Number(musicTrimEndSlider.value);
+  applyMusicTrim(false);
+});
+musicTrimEndSlider.addEventListener('change', () => applyMusicTrim(true));
+musicTrimStartInput.addEventListener('change', () => {
+  musicTrimStart = Number(musicTrimStartInput.value);
+  applyMusicTrim(true);
+});
+musicTrimEndInput.addEventListener('change', () => {
+  musicTrimEnd = Number(musicTrimEndInput.value);
+  applyMusicTrim(true);
+});
+
+musicUseTrimBtn.addEventListener('click', () => {
+  if (!musicPickerSong) return;
+  clampMusicTrim();
+  window.musicPlayer.stop();
+  const chosen = {
+    id: musicPickerSong.id,
+    title: `${musicPickerSong.title} — ${musicPickerSong.artist}`,
+    start: Math.round(musicTrimStart * 10) / 10,
+    end: Math.round(musicTrimEnd * 10) / 10,
+  };
+  if (state.musicPickerTarget === 'post') {
+    state.postSong = chosen;
+    syncSongLabel('post');
+  } else {
+    state.storySong = chosen;
+    syncSongLabel('story');
+  }
   musicPickerModal.classList.add('hidden');
 });
 
@@ -1011,6 +1189,8 @@ document.getElementById('story-create-form').addEventListener('submit', async (e
       filter_name: state.storyFilter,
       song_id: state.storySong ? state.storySong.id : null,
       song_title: state.storySong ? state.storySong.title : null,
+      song_start: state.storySong ? state.storySong.start : null,
+      song_end: state.storySong ? state.storySong.end : null,
     }),
   });
   storyCreateModal.classList.add('hidden');
@@ -1067,7 +1247,7 @@ function renderStorySlide() {
       <span class="eq-bars"><span></span><span></span><span></span></span>
       <span>🎵 ${escapeHtml(item.song_title || 'Playing Song')}</span>
     `;
-    if (!state.storyMuted) window.musicPlayer.play(item.song_id);
+    if (!state.storyMuted) window.musicPlayer.play(item.song_id, { start: item.song_start, end: item.song_end });
     else window.musicPlayer.stop();
   } else {
     window.musicPlayer.stop();
@@ -1108,7 +1288,7 @@ storyViewerMusic.addEventListener('click', () => {
   const item = bucket?.items[state.storyViewer.itemIndex];
   if (!item?.song_id) return;
   state.storyMuted = false;
-  window.musicPlayer.play(item.song_id);
+  window.musicPlayer.play(item.song_id, { start: item.song_start, end: item.song_end });
   storyViewerMute.textContent = '🔊';
 });
 
@@ -1229,6 +1409,8 @@ postForm.addEventListener('submit', async (e) => {
       filter_name: state.postFilter,
       song_id: state.postSong ? state.postSong.id : null,
       song_title: state.postSong ? state.postSong.title : null,
+      song_start: state.postSong ? state.postSong.start : null,
+      song_end: state.postSong ? state.postSong.end : null,
     }),
   });
   state.posts.unshift(post);
@@ -1289,7 +1471,7 @@ function buildPostCard(p) {
         window.musicPlayer.stop();
         state.playingPostId = null;
       } else {
-        window.musicPlayer.play(p.song_id);
+        window.musicPlayer.play(p.song_id, { start: p.song_start, end: p.song_end });
         state.playingPostId = p.id;
       }
       renderPosts();
@@ -2255,6 +2437,106 @@ bioForm.addEventListener('submit', async (e) => {
   renderStoriesStrips();
   renderStatusWorkspaceList();
   closeBioModal();
+});
+
+
+// ---------- Admin Panel (only for the ADMIN_USERNAME account) ----------
+function adminDate(ts) {
+  const d = new Date(Number(ts));
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+async function loadAdminPanel() {
+  adminError.classList.add('hidden');
+  adminReportsList.innerHTML = '<div class="chat-list-empty">Loading reports...</div>';
+  adminUsersList.innerHTML = '<div class="chat-list-empty">Loading users...</div>';
+  try {
+    const [reportsData, usersData] = await Promise.all([
+      api('/api/admin/reports'),
+      api('/api/admin/users'),
+    ]);
+    renderAdminReports(reportsData.reports || []);
+    renderAdminUsers(usersData.users || []);
+  } catch (err) {
+    adminError.textContent = err.message || 'Could not load admin data.';
+    adminError.classList.remove('hidden');
+    adminReportsList.innerHTML = '';
+    adminUsersList.innerHTML = '';
+  }
+}
+
+function renderAdminReports(reports) {
+  adminReportsList.innerHTML = '';
+  if (!reports.length) {
+    adminReportsList.innerHTML = '<div class="chat-list-empty">No reports. All good. 🙏</div>';
+    return;
+  }
+  for (const r of reports) {
+    const row = document.createElement('div');
+    row.className = 'admin-row';
+    row.innerHTML = `
+      <div class="admin-row-main">
+        <strong>${escapeHtml(r.reporter_username)}</strong>
+        <span class="admin-row-sub">reported ${escapeHtml(r.target_type)} #${escapeHtml(r.target_id)} • ${escapeHtml(adminDate(r.created_at))}</span>
+        <span class="admin-row-reason">${escapeHtml(r.reason)}</span>
+      </div>`;
+    adminReportsList.appendChild(row);
+  }
+}
+
+function renderAdminUsers(users) {
+  adminUsersList.innerHTML = '';
+  if (!users.length) {
+    adminUsersList.innerHTML = '<div class="chat-list-empty">No users yet.</div>';
+    return;
+  }
+  for (const u of users) {
+    const row = document.createElement('div');
+    row.className = 'admin-row';
+    const isSelf = state.me && u.id === state.me.id;
+    row.innerHTML = `
+      <div class="admin-row-main">
+        <strong>${escapeHtml(u.username)}${u.is_admin ? ' 🛡️ Admin' : ''}${isSelf ? ' (You)' : ''}</strong>
+        <span class="admin-row-sub">Joined ${escapeHtml(adminDate(u.created_at))} • ${escapeHtml(u.message_count)} messages • ${escapeHtml(u.post_count)} posts</span>
+      </div>`;
+    if (!isSelf && !u.is_admin) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-secondary btn-sm admin-delete-btn';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Delete account "${u.username}"? Their messages, posts and stories will also be deleted. This cannot be undone.`)) return;
+        delBtn.disabled = true;
+        try {
+          await api(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+          await loadAdminPanel();
+          loadChats();
+        } catch (err) {
+          adminError.textContent = err.message || 'Could not delete user.';
+          adminError.classList.remove('hidden');
+          delBtn.disabled = false;
+        }
+      });
+      row.appendChild(delBtn);
+    }
+    adminUsersList.appendChild(row);
+  }
+}
+
+function openAdminPanel() {
+  if (!state.me?.is_admin) return;
+  adminModal.classList.remove('hidden');
+  loadAdminPanel();
+}
+
+function closeAdminPanel() {
+  adminModal.classList.add('hidden');
+}
+
+if (navAdminBtn) navAdminBtn.addEventListener('click', openAdminPanel);
+document.getElementById('admin-modal-close').addEventListener('click', closeAdminPanel);
+adminModal.addEventListener('click', (e) => {
+  if (e.target === adminModal) closeAdminPanel();
 });
 
 // ---------- Logout ----------

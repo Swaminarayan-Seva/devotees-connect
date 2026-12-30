@@ -10,7 +10,7 @@ let wsUrl = '';
 async function cleanTestUsers() {
   await db.exec(`
     DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle');
-    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank');
+    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace');
   `);
 }
 
@@ -468,4 +468,103 @@ test('must-fix audit fixes (except photo payloads)', async () => {
 
   wsAlice.close();
   wsCarol.close();
+});
+
+test('song trim persists for stories and posts with validation/clamping', async () => {
+  const grace = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Grace', password: 'gracepass99' }),
+  });
+  assert.equal(grace.status, 201);
+  const token = grace.data.token;
+
+  // Story with a normal trim portion.
+  const story = await apiJson('/api/stories', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      text: 'Trimmed dhun status',
+      song_id: 'https://example.com/preview.m4a',
+      song_title: 'Swaminarayan Dhun',
+      song_start: 5.5,
+      song_end: 20.25,
+    }),
+  });
+  assert.equal(story.status, 201);
+  assert.equal(story.data.song_start, 5.5);
+  assert.equal(story.data.song_end, 20.25);
+  assert.equal(story.data.story.song_start, 5.5);
+
+  const stories = await apiJson('/api/stories', token);
+  const mine = stories.data.stories.find((s) => s.username === 'Grace');
+  assert.ok(mine);
+  const item = mine.items.find((i) => i.text === 'Trimmed dhun status');
+  assert.ok(item);
+  assert.equal(item.song_start, 5.5);
+  assert.equal(item.song_end, 20.25);
+
+  // Post trim is clamped to 0..600.
+  const clamped = await apiJson('/api/posts', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      caption: 'Clamped trim post',
+      song_id: 'https://example.com/preview2.m4a',
+      song_title: 'Kirtan',
+      song_start: -5,
+      song_end: 9999,
+    }),
+  });
+  assert.equal(clamped.status, 201);
+  assert.equal(clamped.data.post.song_start, 0);
+  assert.equal(clamped.data.post.song_end, 600);
+
+  // End at/before start is forced to start + 1.
+  const forced = await apiJson('/api/posts', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      caption: 'Forced trim post',
+      song_id: 'dhun_peace',
+      song_title: 'Swaminarayan Dhun • Peaceful',
+      song_start: 10,
+      song_end: 10,
+    }),
+  });
+  assert.equal(forced.status, 201);
+  assert.equal(forced.data.post.song_start, 10);
+  assert.equal(forced.data.post.song_end, 11);
+
+  // Invalid values: start falls back to 0, end becomes null (play to end).
+  const invalid = await apiJson('/api/posts', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      caption: 'Invalid trim post',
+      song_id: 'https://example.com/preview3.m4a',
+      song_title: 'Bhajan',
+      song_start: 'abc',
+      song_end: 'xyz',
+    }),
+  });
+  assert.equal(invalid.status, 201);
+  assert.equal(invalid.data.post.song_start, 0);
+  assert.equal(invalid.data.post.song_end, null);
+
+  // No song -> trim is always null, even if values are sent.
+  const noSong = await apiJson('/api/posts', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      caption: 'No song post',
+      song_start: 5,
+      song_end: 15,
+    }),
+  });
+  assert.equal(noSong.status, 201);
+  assert.equal(noSong.data.post.song_id, null);
+  assert.equal(noSong.data.post.song_start, null);
+  assert.equal(noSong.data.post.song_end, null);
+
+  // Post list returns stored trim values.
+  const posts = await apiJson('/api/posts', token);
+  const listed = posts.data.posts.find((p) => p.caption === 'Clamped trim post');
+  assert.ok(listed);
+  assert.equal(listed.song_start, 0);
+  assert.equal(listed.song_end, 600);
 });

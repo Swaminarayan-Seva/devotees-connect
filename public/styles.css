@@ -2339,6 +2339,109 @@ body {
   text-overflow: ellipsis;
 }
 
+.music-trim-panel {
+  border: 1px solid var(--accent);
+  background: var(--bg-panel-alt);
+  border-radius: 14px;
+  padding: 12px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.music-trim-panel.hidden {
+  display: none;
+}
+
+.music-trim-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-trim-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.music-trim-controls button {
+  flex: 1;
+  min-width: 92px;
+}
+
+.music-seek-row,
+.music-trim-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.music-seek-row input[type='range'],
+.music-trim-row input[type='range'] {
+  flex: 1;
+  min-width: 90px;
+  accent-color: var(--accent);
+}
+
+.music-trim-row label {
+  width: 76px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.music-trim-seconds {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.music-trim-seconds input {
+  width: 64px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.music-trim-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.music-trim-note {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 560px) {
+  .music-trim-row {
+    flex-wrap: wrap;
+  }
+  .music-trim-row label {
+    width: auto;
+  }
+  .music-trim-row input[type='range'] {
+    order: 3;
+    flex-basis: 100%;
+  }
+}
+
 
 /* ---------- WHATSAPP-STYLE STATUS LIST ---------- */
 .status-section-label {
@@ -3045,4 +3148,48 @@ body {
 .load-older-btn {
   display: block;
   margin: 8px auto 16px;
+}
+
+/* ---------- ADMIN PANEL ---------- */
+.admin-body {
+  max-height: 75vh;
+}
+.admin-section-title {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+}
+.admin-list {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel-alt);
+  overflow: hidden;
+}
+.admin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.admin-row:last-child {
+  border-bottom: none;
+}
+.admin-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.admin-row-sub {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+.admin-row-reason {
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.admin-delete-btn {
+  color: #dc2626;
+  flex-shrink: 0;
 }

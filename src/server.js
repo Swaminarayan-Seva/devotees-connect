@@ -806,6 +806,24 @@ app.delete('/api/chats/group/:groupId', requireAuth, async (req, res) => {
   res.json({ ok: true, leftGroup: true, groupDeleted });
 });
 
+// Validate/clamp a chosen song trim portion (seconds inside the preview).
+// No song -> no trim. Invalid start -> 0, invalid end -> null (play to end),
+// values clamped to 0..600 and end forced after start.
+function parseSongTrim(body, songId) {
+  if (!songId) return { songStart: null, songEnd: null };
+  const round = (n) => Math.round(n * 1000) / 1000;
+  let start = Number(body?.song_start);
+  if (!Number.isFinite(start)) start = 0;
+  start = round(Math.min(599, Math.max(0, start)));
+  let end = body?.song_end === null || body?.song_end === undefined ? null : Number(body.song_end);
+  if (end !== null && !Number.isFinite(end)) end = null;
+  if (end !== null) {
+    end = round(Math.min(600, Math.max(0, end)));
+    if (end <= start) end = Math.min(600, start + 1);
+  }
+  return { songStart: start, songEnd: end };
+}
+
 // --- Stories (24h Instagram-style) ---
 
 app.get('/api/stories', requireAuth, async (req, res) => {
@@ -847,6 +865,8 @@ app.get('/api/stories', requireAuth, async (req, res) => {
       image_data: row.image_data,
       song_id: row.song_id || null,
       song_title: row.song_title || null,
+      song_start: row.song_start ?? null,
+      song_end: row.song_end ?? null,
       filter_name: row.filter_name || 'normal',
       created_at: row.created_at,
       expires_at: row.expires_at,
@@ -876,8 +896,9 @@ app.post('/api/stories', requireAuth, async (req, res) => {
     typeof req.body?.bg_gradient === 'string' && req.body.bg_gradient.length <= 120
       ? req.body.bg_gradient
       : 'linear-gradient(135deg, #007a64, #00a884)';
-  const songId = typeof req.body?.song_id === 'string' ? req.body.song_id.slice(0, 500) : null;
+  const songId = typeof req.body?.song_id === 'string' && req.body.song_id ? req.body.song_id.slice(0, 500) : null;
   const songTitle = typeof req.body?.song_title === 'string' ? req.body.song_title.slice(0, 140) : null;
+  const { songStart, songEnd } = parseSongTrim(req.body, songId);
   const filterName = typeof req.body?.filter_name === 'string' ? req.body.filter_name.slice(0, 24) : 'normal';
 
   if (!text && !imageData) {
@@ -888,13 +909,24 @@ app.post('/api/stories', requireAuth, async (req, res) => {
   const expiresAt = now + 24 * 60 * 60 * 1000;
   const info = await db
     .prepare(
-      `INSERT INTO stories (user_id, text, bg_gradient, image_data, song_id, song_title, filter_name, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO stories (user_id, text, bg_gradient, image_data, song_id, song_title, song_start, song_end, filter_name, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(req.user.id, text, bgGradient, imageData, songId, songTitle, filterName, now, expiresAt);
+    .run(req.user.id, text, bgGradient, imageData, songId, songTitle, songStart, songEnd, filterName, now, expiresAt);
 
   broadcastAll({ type: 'story:new', userId: req.user.id, storyId: Number(info.lastInsertRowid) });
-  res.status(201).json({ id: Number(info.lastInsertRowid) });
+  res.status(201).json({
+    id: Number(info.lastInsertRowid),
+    story: {
+      id: Number(info.lastInsertRowid),
+      song_id: songId,
+      song_title: songTitle,
+      song_start: songStart,
+      song_end: songEnd,
+    },
+    song_start: songStart,
+    song_end: songEnd,
+  });
 });
 
 app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
@@ -948,6 +980,8 @@ async function formatPostRow(row, meId) {
     image_data: row.image_data,
     song_id: row.song_id || null,
     song_title: row.song_title || null,
+    song_start: row.song_start ?? null,
+    song_end: row.song_end ?? null,
     filter_name: row.filter_name || 'normal',
     created_at: row.created_at,
     likes_count: row.likes_count,
@@ -983,8 +1017,9 @@ app.post('/api/posts', requireAuth, async (req, res) => {
     typeof req.body?.image_data === 'string' && req.body.image_data.startsWith('data:image/')
       ? req.body.image_data
       : null;
-  const songId = typeof req.body?.song_id === 'string' ? req.body.song_id.slice(0, 500) : null;
+  const songId = typeof req.body?.song_id === 'string' && req.body.song_id ? req.body.song_id.slice(0, 500) : null;
   const songTitle = typeof req.body?.song_title === 'string' ? req.body.song_title.slice(0, 140) : null;
+  const { songStart, songEnd } = parseSongTrim(req.body, songId);
   const filterName = typeof req.body?.filter_name === 'string' ? req.body.filter_name.slice(0, 24) : 'normal';
 
   if (!caption && !imageData) {
@@ -994,9 +1029,9 @@ app.post('/api/posts', requireAuth, async (req, res) => {
   const now = Date.now();
   const info = await db
     .prepare(
-      'INSERT INTO posts (user_id, caption, image_data, song_id, song_title, filter_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO posts (user_id, caption, image_data, song_id, song_title, song_start, song_end, filter_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
-    .run(req.user.id, caption, imageData, songId, songTitle, filterName, now);
+    .run(req.user.id, caption, imageData, songId, songTitle, songStart, songEnd, filterName, now);
 
   const post = {
     id: Number(info.lastInsertRowid),
@@ -1008,6 +1043,8 @@ app.post('/api/posts', requireAuth, async (req, res) => {
     image_data: imageData,
     song_id: songId,
     song_title: songTitle,
+    song_start: songStart,
+    song_end: songEnd,
     filter_name: filterName,
     created_at: now,
     likes_count: 0,

@@ -279,6 +279,19 @@
 
           <div class="nav-rail-bottom">
             <button
+              id="nav-admin"
+              class="rail-btn hidden"
+              type="button"
+              title="Admin Panel"
+              aria-label="Admin Panel"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <polyline points="9 11.5 11 13.5 15 9.5" />
+              </svg>
+              <span class="rail-label">Admin</span>
+            </button>
+            <button
               id="nav-settings"
               class="rail-btn"
               type="button"
@@ -868,6 +881,32 @@
       </div>
     </div>
 
+    <!-- ADMIN PANEL MODAL (visible only to the ADMIN_USERNAME account) -->
+    <div id="admin-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>🛡️ Admin Panel</h3>
+          <button id="admin-modal-close" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body admin-body">
+          <div id="admin-error" class="auth-error hidden" role="alert"></div>
+          <section>
+            <h4 class="admin-section-title">Reports</h4>
+            <div id="admin-reports-list" class="admin-list"></div>
+          </section>
+          <section>
+            <h4 class="admin-section-title">Users</h4>
+            <div id="admin-users-list" class="admin-list"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
     <!-- MUSIC PICKER MODAL (ALL SONGS IN THE WORLD) -->
     <div id="music-picker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" style="z-index: 90;">
       <div class="modal-card modal-lg">
@@ -896,6 +935,38 @@
             <button type="button" class="pill" data-q="bollywood hits">Bollywood</button>
             <button type="button" class="pill" data-q="english pop hits">English Pop</button>
             <button type="button" class="pill" data-q="lofi chill beats">Lo-Fi</button>
+          </div>
+          <div id="music-trim-panel" class="music-trim-panel hidden">
+            <div class="music-trim-title" id="music-trim-title">Selected song</div>
+            <div class="music-trim-controls">
+              <button id="music-back-btn" class="btn-secondary btn-sm" type="button" aria-label="Back 10 seconds">⏪ -10s</button>
+              <button id="music-playpause-btn" class="btn-primary btn-sm" type="button" aria-label="Play or pause">⏸ Pause</button>
+              <button id="music-forward-btn" class="btn-secondary btn-sm" type="button" aria-label="Forward 10 seconds">+10s ⏩</button>
+            </div>
+            <div class="music-seek-row">
+              <span id="music-current-time">0:00</span>
+              <input id="music-seek-slider" type="range" min="0" max="30" step="0.1" value="0" aria-label="Seek in song" />
+              <span id="music-total-time">0:30</span>
+            </div>
+            <div class="music-trim-row">
+              <label for="music-trim-start-slider">Trim start</label>
+              <input id="music-trim-start-slider" type="range" min="0" max="29" step="0.5" value="0" />
+              <span class="music-trim-seconds">
+                <input id="music-trim-start-input" type="number" min="0" max="600" step="0.5" value="0" aria-label="Trim start in seconds" /> sec
+              </span>
+            </div>
+            <div class="music-trim-row">
+              <label for="music-trim-end-slider">Trim end</label>
+              <input id="music-trim-end-slider" type="range" min="1" max="30" step="0.5" value="30" />
+              <span class="music-trim-seconds">
+                <input id="music-trim-end-input" type="number" min="1" max="600" step="0.5" value="30" aria-label="Trim end in seconds" /> sec
+              </span>
+            </div>
+            <div class="music-trim-footer">
+              <span id="music-trim-duration">Selected portion: 0:30</span>
+              <button id="music-use-trim-btn" class="btn-primary btn-sm" type="button">Use this portion</button>
+            </div>
+            <p class="music-trim-note">Preview is about 30 seconds. Trim chooses the portion inside this preview, and it will loop in your status/post.</p>
           </div>
           <div id="music-results-list" class="music-results-list"></div>
         </div>
