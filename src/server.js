@@ -2,20 +2,45 @@ const http = require('node:http');
 const path = require('node:path');
 const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
-const { db } = require('./db');
+const { db, initDb } = require('./db');
 const {
   pickAvatarColor,
   hashPassword,
   verifyPassword,
   validateUsername,
   validatePassword,
+  isReservedUsername,
   createSession,
   getUserByToken,
   deleteSession,
+  DUMMY_PASSWORD_HASH,
 } = require('./auth');
 
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
+app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: https:",
+      "media-src 'self' data: blob: https:",
+      "connect-src 'self' ws: wss: https://devotees-connect.onrender.com wss://devotees-connect.onrender.com",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+    ].join('; ')
+  );
+  next();
+});
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
@@ -24,7 +49,9 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '6mb' }));
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+app.get('/healthz', async (req, res) =>
+  res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local' })
+);
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Map<userId, Set<WebSocket>>
@@ -66,21 +93,87 @@ function extractToken(req) {
   return null;
 }
 
+// --- Rate limiting (in-memory; generous limits, stops brute force/spam) ---
+const rateBuckets = new Map();
+function rateLimit({ windowMs, max, keyPrefix }) {
+  return (req, res, next) => {
+    const key = `${keyPrefix}:${req.ip || 'unknown'}`;
+    const now = Date.now();
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      rateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > max) {
+      return res
+        .status(429)
+        .json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+    }
+    return next();
+  };
+}
+const registerLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, keyPrefix: 'register' });
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, keyPrefix: 'login' });
+const writeLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 600, keyPrefix: 'write' });
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.path === '/login' || req.path === '/register') return next();
+  return writeLimiter(req, res, next);
+});
+const rateCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets.entries()) {
+    if (now >= bucket.resetAt) rateBuckets.delete(key);
+  }
+}, 10 * 60 * 1000);
+rateCleanup.unref();
+
+function parsePositiveId(raw) {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+async function isBlockedEither(userA, userB) {
+  if (userA === userB) return false;
+  const row = await db
+    .prepare(
+      `SELECT 1 FROM blocks
+       WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)`
+    )
+    .get(userA, userB, userB, userA);
+  return Boolean(row);
+}
+
 // The browser sends replyToId: null for a normal (non-reply) message.
 // Number(null) is 0, and inserting reply_to_id = 0 violates the foreign key,
 // which used to fail every normal message and crash the WebSocket handler.
 // Only a positive id of a message that actually exists is a valid reply target.
-function parseReplyToId(raw) {
+async function parseReplyToId(raw, context) {
   if (raw === null || raw === undefined || raw === '') return null;
   const id = Number(raw);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  const exists = db.prepare('SELECT id FROM messages WHERE id = ?').get(id);
-  return exists ? id : null;
+  if (!Number.isInteger(id) || id <= 0 || !context) return null;
+  // The replied-to message must belong to this same conversation, otherwise
+  // its preview would leak a private message from another chat.
+  let row = null;
+  if (context.type === 'dm') {
+    row = await db
+      .prepare(
+        `SELECT id FROM messages
+         WHERE id = ? AND group_id IS NULL
+           AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
+      )
+      .get(id, context.userId, context.otherId, context.otherId, context.userId);
+  } else if (context.type === 'group') {
+    row = await db
+      .prepare('SELECT id FROM messages WHERE id = ? AND group_id = ?')
+      .get(id, context.groupId);
+  }
+  return row ? id : null;
 }
 
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const token = extractToken(req);
-  const user = getUserByToken(db, token);
+  const user = await getUserByToken(db, token);
   if (!user) {
     return res.status(401).json({ error: 'Unauthorized. Please sign in.' });
   }
@@ -89,8 +182,8 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function getReactionsForMessage(messageId, viewerId) {
-  const rows = db
+async function getReactionsForMessage(messageId, viewerId) {
+  const rows = await db
     .prepare('SELECT emoji, user_id FROM message_reactions WHERE message_id = ?')
     .all(messageId);
   const map = new Map();
@@ -105,7 +198,7 @@ function getReactionsForMessage(messageId, viewerId) {
   return Array.from(map.values());
 }
 
-function formatMessageRow(row, viewerId = null) {
+async function formatMessageRow(row, viewerId = null) {
   if (!row) return null;
   const isDeleted = Boolean(row.deleted_at);
   return {
@@ -126,14 +219,14 @@ function formatMessageRow(row, viewerId = null) {
           content: row.reply_deleted_at ? 'Message unsent' : row.reply_content || '📷 Photo',
         }
       : null,
-    reactions: isDeleted ? [] : getReactionsForMessage(row.id, viewerId),
+    reactions: isDeleted ? [] : await getReactionsForMessage(row.id, viewerId),
     created_at: row.created_at,
     read_at: row.read_at,
   };
 }
 
-function getMessageById(messageId, viewerId = null) {
-  const row = db
+async function getMessageById(messageId, viewerId = null) {
+  const row = await db
     .prepare(
       `SELECT m.*,
               u.username AS sender_username,
@@ -148,19 +241,28 @@ function getMessageById(messageId, viewerId = null) {
        WHERE m.id = ?`
     )
     .get(messageId);
-  return formatMessageRow(row, viewerId);
+  return await formatMessageRow(row, viewerId);
 }
 
 // --- Auth Routes (Username + Password ONLY) ---
 
-app.post('/api/register', (req, res) => {
+app.post('/api/register', registerLimiter, async (req, res) => {
   const uCheck = validateUsername(req.body?.username);
   if (!uCheck.ok) return res.status(400).json({ error: uCheck.error });
 
   const pCheck = validatePassword(req.body?.password);
   if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
 
-  const existing = db
+  if (isReservedUsername(uCheck.username)) {
+    return res.status(400).json({ error: 'That username is reserved. Please choose another one.' });
+  }
+
+  const inviteCode = process.env.INVITE_CODE;
+  if (inviteCode && String(req.body?.invite_code || '').trim() !== inviteCode) {
+    return res.status(403).json({ error: 'A valid invite code is required to create an account.' });
+  }
+
+  const existing = await db
     .prepare('SELECT id FROM users WHERE username = ?')
     .get(uCheck.username);
   if (existing) {
@@ -171,15 +273,23 @@ app.post('/api/register', (req, res) => {
   const avatarColor = pickAvatarColor(uCheck.username);
   const passwordHash = hashPassword(pCheck.password);
 
-  const result = db
-    .prepare(
-      `INSERT INTO users (username, password_hash, avatar_color, last_seen, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    )
-    .run(uCheck.username, passwordHash, avatarColor, now, now);
+  let result;
+  try {
+    result = await db
+      .prepare(
+        `INSERT INTO users (username, password_hash, avatar_color, last_seen, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(uCheck.username, passwordHash, avatarColor, now, now);
+  } catch (err) {
+    if (/unique|constraint/i.test(String(err?.message || err))) {
+      return res.status(409).json({ error: 'That username is already taken. Try another one.' });
+    }
+    throw err;
+  }
 
   const userId = Number(result.lastInsertRowid);
-  const token = createSession(db, userId);
+  const token = await createSession(db, userId);
   const user = {
     id: userId,
     username: uCheck.username,
@@ -194,7 +304,7 @@ app.post('/api/register', (req, res) => {
   res.status(201).json({ token, user });
 });
 
-app.post('/api/login', (req, res) => {
+app.post('/api/login', loginLimiter, async (req, res) => {
   const uCheck = validateUsername(req.body?.username);
   if (!uCheck.ok) {
     return res.status(400).json({ error: 'Please enter a valid username.' });
@@ -204,17 +314,21 @@ app.post('/api/login', (req, res) => {
     return res.status(400).json({ error: 'Please enter your password.' });
   }
 
-  const row = db
+  const row = await db
     .prepare('SELECT * FROM users WHERE username = ?')
     .get(uCheck.username);
 
-  if (!row || !verifyPassword(password, row.password_hash)) {
+  if (!row) {
+    verifyPassword(password, DUMMY_PASSWORD_HASH);
+    return res.status(401).json({ error: 'Incorrect username or password.' });
+  }
+  if (!verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ error: 'Incorrect username or password.' });
   }
 
   const now = Date.now();
-  db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now, row.id);
-  const token = createSession(db, row.id);
+  await db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now, row.id);
+  const token = await createSession(db, row.id);
 
   const user = {
     id: row.id,
@@ -229,16 +343,16 @@ app.post('/api/login', (req, res) => {
   res.json({ token, user });
 });
 
-app.post('/api/logout', requireAuth, (req, res) => {
-  deleteSession(db, req.token);
+app.post('/api/logout', requireAuth, async (req, res) => {
+  await deleteSession(db, req.token);
   res.json({ ok: true });
 });
 
-app.get('/api/me', requireAuth, (req, res) => {
+app.get('/api/me', requireAuth, async (req, res) => {
   res.json({ user: req.user });
 });
 
-app.patch('/api/me', requireAuth, (req, res) => {
+app.patch('/api/me', requireAuth, async (req, res) => {
   const rawBio = typeof req.body?.bio === 'string' ? req.body.bio.trim() : req.user.bio;
   const bio = (rawBio || '').slice(0, 120) || 'Jay Swaminarayan! Happy to connect.';
   let avatarData = req.user.avatar_data || null;
@@ -247,7 +361,7 @@ app.patch('/api/me', requireAuth, (req, res) => {
   } else if (typeof req.body?.avatar_data === 'string' && req.body.avatar_data.startsWith('data:image/')) {
     avatarData = req.body.avatar_data;
   }
-  db.prepare('UPDATE users SET bio = ?, avatar_data = ? WHERE id = ?').run(
+  await db.prepare('UPDATE users SET bio = ?, avatar_data = ? WHERE id = ?').run(
     bio,
     avatarData,
     req.user.id
@@ -259,10 +373,10 @@ app.patch('/api/me', requireAuth, (req, res) => {
 
 // --- Chats, Friends & Groups ---
 
-app.get('/api/chats', requireAuth, (req, res) => {
+app.get('/api/chats', requireAuth, async (req, res) => {
   const meId = req.user.id;
 
-  const users = db
+  const users = await db
     .prepare(
       `SELECT id, username, avatar_color, avatar_data, bio, last_seen, created_at
        FROM users
@@ -271,10 +385,15 @@ app.get('/api/chats', requireAuth, (req, res) => {
     )
     .all(meId);
 
+  const clearRows = await db
+    .prepare('SELECT other_id, cleared_before_id FROM dm_clears WHERE user_id = ?')
+    .all(meId);
+  const clearedBeforeByOther = new Map(clearRows.map((r) => [r.other_id, r.cleared_before_id]));
+
   const lastDmStmt = db.prepare(
     `SELECT id, sender_id, receiver_id, content, image_data, deleted_at, created_at, read_at
      FROM messages
-     WHERE group_id IS NULL
+     WHERE group_id IS NULL AND id > ?
        AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
      ORDER BY created_at DESC, id DESC
      LIMIT 1`
@@ -283,15 +402,16 @@ app.get('/api/chats', requireAuth, (req, res) => {
   const unreadDmStmt = db.prepare(
     `SELECT COUNT(*) AS cnt
      FROM messages
-     WHERE group_id IS NULL AND sender_id = ? AND receiver_id = ? AND read_at IS NULL AND deleted_at IS NULL`
+     WHERE group_id IS NULL AND id > ? AND sender_id = ? AND receiver_id = ? AND read_at IS NULL AND deleted_at IS NULL`
   );
 
   const isFollowingStmt = db.prepare(
     'SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?'
   );
 
-  const friends = users.map((u) => {
-    const rawLast = lastDmStmt.get(meId, u.id, u.id, meId) || null;
+  const friends = await Promise.all(users.map(async (u) => {
+    const clearedBefore = clearedBeforeByOther.get(u.id) || 0;
+    const rawLast = (await lastDmStmt.get(clearedBefore, meId, u.id, u.id, meId)) || null;
     const lastMsg = rawLast
       ? {
           ...rawLast,
@@ -300,17 +420,17 @@ app.get('/api/chats', requireAuth, (req, res) => {
             : rawLast.content || (rawLast.image_data ? '📷 Photo' : ''),
         }
       : null;
-    const unread = unreadDmStmt.get(u.id, meId)?.cnt || 0;
+    const unread = (await unreadDmStmt.get(clearedBefore, u.id, meId))?.cnt || 0;
     return {
       ...u,
       online: isUserOnline(u.id),
-      is_following: Boolean(isFollowingStmt.get(meId, u.id)),
+      is_following: Boolean(await isFollowingStmt.get(meId, u.id)),
       last_message: lastMsg,
       unread_count: unread,
     };
-  });
+  }));
 
-  const groupsRows = db
+  const groupsRows = await db
     .prepare(
       `SELECT g.id, g.name, g.avatar_color, g.created_by, g.created_at
        FROM groups g
@@ -337,8 +457,8 @@ app.get('/api/chats', requireAuth, (req, res) => {
      LIMIT 1`
   );
 
-  const groups = groupsRows.map((g) => {
-    const rawLast = lastGroupMsgStmt.get(g.id) || null;
+  const groups = await Promise.all(groupsRows.map(async (g) => {
+    const rawLast = (await lastGroupMsgStmt.get(g.id)) || null;
     const lastMsg = rawLast
       ? {
           ...rawLast,
@@ -349,22 +469,22 @@ app.get('/api/chats', requireAuth, (req, res) => {
       : null;
     return {
       ...g,
-      members: membersStmt.all(g.id),
+      members: await membersStmt.all(g.id),
       last_message: lastMsg,
     };
-  });
+  }));
 
   res.json({ friends, groups });
 });
 
-app.get('/api/messages/dm/:friendId', requireAuth, (req, res) => {
+app.get('/api/messages/dm/:friendId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const friendId = Number(req.params.friendId);
   if (!Number.isInteger(friendId) || friendId <= 0) {
     return res.status(400).json({ error: 'Invalid user ID.' });
   }
 
-  const friend = db
+  const friend = await db
     .prepare('SELECT id, username, avatar_color, avatar_data, bio, last_seen FROM users WHERE id = ?')
     .get(friendId);
   if (!friend) {
@@ -372,7 +492,7 @@ app.get('/api/messages/dm/:friendId', requireAuth, (req, res) => {
   }
 
   const now = Date.now();
-  const updateInfo = db
+  const updateInfo = await db
     .prepare(
       `UPDATE messages
        SET read_at = ?
@@ -384,7 +504,17 @@ app.get('/api/messages/dm/:friendId', requireAuth, (req, res) => {
     sendToUser(friendId, { type: 'dm:read', readerId: meId, readAt: now });
   }
 
-  const rows = db
+  const beforeId =
+    req.query.beforeId === undefined ? null : parsePositiveId(req.query.beforeId);
+  if (req.query.beforeId !== undefined && beforeId === null) {
+    return res.status(400).json({ error: 'Invalid beforeId.' });
+  }
+  const clearRow = await db
+    .prepare('SELECT cleared_before_id FROM dm_clears WHERE user_id = ? AND other_id = ?')
+    .get(meId, friendId);
+  const clearedBefore = clearRow?.cleared_before_id || 0;
+
+  const rowsDesc = await db
     .prepare(
       `SELECT m.*,
               u.username AS sender_username,
@@ -396,20 +526,24 @@ app.get('/api/messages/dm/:friendId', requireAuth, (req, res) => {
        JOIN users u ON u.id = m.sender_id
        LEFT JOIN messages rm ON rm.id = m.reply_to_id
        LEFT JOIN users ru ON ru.id = rm.sender_id
-       WHERE m.group_id IS NULL
+       WHERE m.group_id IS NULL AND m.id > ?
+         AND (? IS NULL OR m.id < ?)
          AND ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))
-       ORDER BY m.created_at ASC, m.id ASC
+       ORDER BY m.id DESC
        LIMIT 300`
     )
-    .all(meId, friendId, friendId, meId);
+    .all(clearedBefore, beforeId, beforeId, meId, friendId, friendId, meId);
+  const rows = rowsDesc.reverse();
 
   res.json({
     friend: { ...friend, online: isUserOnline(friend.id) },
-    messages: rows.map((r) => formatMessageRow(r, meId)),
+    messages: await Promise.all(rows.map((r) => formatMessageRow(r, meId))),
+    has_more: rowsDesc.length === 300,
+    oldest_id: rows.length ? rows[0].id : null,
   });
 });
 
-app.post('/api/messages/dm/:friendId', requireAuth, (req, res) => {
+app.post('/api/messages/dm/:friendId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const friendId = Number(req.params.friendId);
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
@@ -417,46 +551,67 @@ app.post('/api/messages/dm/:friendId', requireAuth, (req, res) => {
     typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
       ? req.body.imageData
       : null;
-  const replyToId = parseReplyToId(req.body?.replyToId);
   if (!Number.isInteger(friendId) || friendId <= 0 || (!content && !imageData) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
-  const receiver = db.prepare('SELECT id FROM users WHERE id = ?').get(friendId);
+  const receiver = await db.prepare('SELECT id FROM users WHERE id = ?').get(friendId);
   if (!receiver) return res.status(404).json({ error: 'User not found.' });
+  if (await isBlockedEither(meId, friendId)) {
+    return res.status(403).json({ error: 'You cannot message this user.' });
+  }
+  const replyToId = await parseReplyToId(req.body?.replyToId, {
+    type: 'dm',
+    userId: meId,
+    otherId: friendId,
+  });
 
   const ts = Date.now();
-  const info = db
+  const info = await db
     .prepare(
       `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
        VALUES (?, ?, NULL, ?, ?, ?, ?)`
     )
     .run(meId, friendId, content, imageData, replyToId, ts);
 
-  const saved = getMessageById(Number(info.lastInsertRowid), meId);
+  const saved = await getMessageById(Number(info.lastInsertRowid), meId);
   if (friendId !== meId) {
     sendToUser(friendId, { type: 'dm:new', message: saved });
   }
   res.status(201).json({ message: saved });
 });
 
-app.post('/api/groups', requireAuth, (req, res) => {
+app.post('/api/groups', requireAuth, async (req, res) => {
   const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (rawName.length < 2 || rawName.length > 40) {
     return res.status(400).json({ error: 'Group name must be between 2 and 40 characters.' });
   }
 
-  const inputIds = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
-  const memberIds = Array.from(
-    new Set([req.user.id, ...inputIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)])
-  );
+  if (!Array.isArray(req.body?.memberIds)) {
+    return res.status(400).json({ error: 'Select at least 1 devotee to create a group.' });
+  }
+  const inputIds = req.body.memberIds.map(Number);
+  if (inputIds.some((id) => !Number.isInteger(id) || id <= 0)) {
+    return res.status(400).json({ error: 'Invalid member ID.' });
+  }
+  const memberIds = Array.from(new Set([req.user.id, ...inputIds]));
 
   if (memberIds.length < 2) {
     return res.status(400).json({ error: 'Select at least 1 devotee to create a group.' });
   }
+  if (memberIds.length > 100) {
+    return res.status(400).json({ error: 'A group can have at most 100 members.' });
+  }
+  const placeholders = memberIds.map(() => '?').join(', ');
+  const existingMembers = await db
+    .prepare(`SELECT id FROM users WHERE id IN (${placeholders})`)
+    .all(...memberIds);
+  if (existingMembers.length !== memberIds.length) {
+    return res.status(400).json({ error: 'One or more selected devotees do not exist.' });
+  }
 
   const now = Date.now();
   const avatarColor = pickAvatarColor(rawName);
-  const gRes = db
+  const gRes = await db
     .prepare(
       'INSERT INTO groups (name, avatar_color, created_by, created_at) VALUES (?, ?, ?, ?)'
     )
@@ -467,10 +622,10 @@ app.post('/api/groups', requireAuth, (req, res) => {
     'INSERT OR IGNORE INTO group_members (group_id, user_id, joined_at) VALUES (?, ?, ?)'
   );
   for (const uid of memberIds) {
-    insertMember.run(groupId, uid, now);
+    await insertMember.run(groupId, uid, now);
   }
 
-  const members = db
+  const members = await db
     .prepare(
       `SELECT u.id, u.username, u.avatar_color
        FROM group_members gm
@@ -497,25 +652,25 @@ app.post('/api/groups', requireAuth, (req, res) => {
   res.status(201).json({ group });
 });
 
-app.get('/api/messages/group/:groupId', requireAuth, (req, res) => {
+app.get('/api/messages/group/:groupId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const groupId = Number(req.params.groupId);
   if (!Number.isInteger(groupId) || groupId <= 0) {
     return res.status(400).json({ error: 'Invalid group ID.' });
   }
 
-  const membership = db
+  const membership = await db
     .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
     .get(groupId, meId);
   if (!membership) {
     return res.status(403).json({ error: 'You are not a member of this group.' });
   }
 
-  const group = db
+  const group = await db
     .prepare('SELECT id, name, avatar_color, created_by, created_at FROM groups WHERE id = ?')
     .get(groupId);
 
-  const members = db
+  const members = await db
     .prepare(
       `SELECT u.id, u.username, u.avatar_color
        FROM group_members gm
@@ -525,7 +680,12 @@ app.get('/api/messages/group/:groupId', requireAuth, (req, res) => {
     )
     .all(groupId);
 
-  const rows = db
+  const beforeId =
+    req.query.beforeId === undefined ? null : parsePositiveId(req.query.beforeId);
+  if (req.query.beforeId !== undefined && beforeId === null) {
+    return res.status(400).json({ error: 'Invalid beforeId.' });
+  }
+  const rowsDesc = await db
     .prepare(
       `SELECT m.*,
               u.username AS sender_username,
@@ -537,19 +697,22 @@ app.get('/api/messages/group/:groupId', requireAuth, (req, res) => {
        JOIN users u ON u.id = m.sender_id
        LEFT JOIN messages rm ON rm.id = m.reply_to_id
        LEFT JOIN users ru ON ru.id = rm.sender_id
-       WHERE m.group_id = ?
-       ORDER BY m.created_at ASC, m.id ASC
+       WHERE m.group_id = ? AND (? IS NULL OR m.id < ?)
+       ORDER BY m.id DESC
        LIMIT 300`
     )
-    .all(groupId);
+    .all(groupId, beforeId, beforeId);
+  const rows = rowsDesc.reverse();
 
   res.json({
     group: { ...group, members },
-    messages: rows.map((r) => formatMessageRow(r, meId)),
+    messages: await Promise.all(rows.map((r) => formatMessageRow(r, meId))),
+    has_more: rowsDesc.length === 300,
+    oldest_id: rows.length ? rows[0].id : null,
   });
 });
 
-app.post('/api/messages/group/:groupId', requireAuth, (req, res) => {
+app.post('/api/messages/group/:groupId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const groupId = Number(req.params.groupId);
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
@@ -557,25 +720,25 @@ app.post('/api/messages/group/:groupId', requireAuth, (req, res) => {
     typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
       ? req.body.imageData
       : null;
-  const replyToId = parseReplyToId(req.body?.replyToId);
   if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
-  const isMember = db
+  const isMember = await db
     .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
     .get(groupId, meId);
   if (!isMember) return res.status(403).json({ error: 'Not a member of this group.' });
+  const replyToId = await parseReplyToId(req.body?.replyToId, { type: 'group', groupId });
 
   const ts = Date.now();
-  const info = db
+  const info = await db
     .prepare(
       `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
        VALUES (?, NULL, ?, ?, ?, ?, ?)`
     )
     .run(meId, groupId, content, imageData, replyToId, ts);
 
-  const saved = getMessageById(Number(info.lastInsertRowid), meId);
-  const members = db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
+  const saved = await getMessageById(Number(info.lastInsertRowid), meId);
+  const members = await db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
   for (const m of members) {
     if (m.user_id !== meId) {
       sendToUser(m.user_id, { type: 'group:new', message: saved });
@@ -584,54 +747,69 @@ app.post('/api/messages/group/:groupId', requireAuth, (req, res) => {
   res.status(201).json({ message: saved });
 });
 
-app.delete('/api/chats/dm/:friendId', requireAuth, (req, res) => {
+app.delete('/api/chats/dm/:friendId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const friendId = Number(req.params.friendId);
   if (!Number.isInteger(friendId) || friendId <= 0) {
     return res.status(400).json({ error: 'Invalid user ID.' });
   }
-  db.prepare(
-    `DELETE FROM messages
-     WHERE group_id IS NULL
-       AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
-  ).run(meId, friendId, friendId, meId);
-
-  sendToUser(friendId, { type: 'chat:cleared', chatType: 'dm', otherId: meId });
-  res.json({ ok: true });
+  const friend = await db.prepare('SELECT id FROM users WHERE id = ?').get(friendId);
+  if (!friend) return res.status(404).json({ error: 'User not found.' });
+  const lastRow = await db
+    .prepare(
+      `SELECT MAX(id) AS max_id FROM messages
+       WHERE group_id IS NULL
+         AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))`
+    )
+    .get(meId, friendId, friendId, meId);
+  await db
+    .prepare(
+      `INSERT INTO dm_clears (user_id, other_id, cleared_before_id, cleared_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, other_id) DO UPDATE SET
+         cleared_before_id = excluded.cleared_before_id,
+         cleared_at = excluded.cleared_at`
+    )
+    .run(meId, friendId, lastRow?.max_id || 0, Date.now());
+  res.json({ ok: true, clearedForMeOnly: true });
 });
 
-app.delete('/api/chats/group/:groupId', requireAuth, (req, res) => {
+app.delete('/api/chats/group/:groupId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const groupId = Number(req.params.groupId);
   if (!Number.isInteger(groupId) || groupId <= 0) {
     return res.status(400).json({ error: 'Invalid group ID.' });
   }
-  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
+  const group = await db.prepare('SELECT * FROM groups WHERE id = ?').get(groupId);
   if (!group) return res.status(404).json({ error: 'Group not found.' });
 
-  const members = db
-    .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
-    .all(groupId)
-    .map((r) => r.user_id);
-
-  if (group.created_by === meId) {
-    db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
-    for (const uid of members) {
-      sendToUser(uid, { type: 'group:deleted', groupId });
-    }
-    return res.json({ ok: true, deletedGroup: true });
+  const members = (
+    await db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId)
+  ).map((r) => r.user_id);
+  if (!members.includes(meId)) {
+    return res.status(403).json({ error: 'You are not a member of this group.' });
   }
 
-  db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(groupId, meId);
-  res.json({ ok: true, deletedGroup: true });
+  await db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(groupId, meId);
+  const remaining = members.filter((uid) => uid !== meId);
+  let groupDeleted = false;
+  if (remaining.length === 0) {
+    await db.prepare('DELETE FROM groups WHERE id = ?').run(groupId);
+    groupDeleted = true;
+  } else {
+    for (const uid of remaining) {
+      sendToUser(uid, { type: 'group:member-left', groupId, userId: meId });
+    }
+  }
+  res.json({ ok: true, leftGroup: true, groupDeleted });
 });
 
 // --- Stories (24h Instagram-style) ---
 
-app.get('/api/stories', requireAuth, (req, res) => {
+app.get('/api/stories', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const now = Date.now();
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT s.*, u.username, u.avatar_color, u.avatar_data,
               EXISTS(SELECT 1 FROM story_views sv WHERE sv.story_id = s.id AND sv.user_id = ?) AS viewed,
@@ -686,7 +864,7 @@ app.get('/api/stories', requireAuth, (req, res) => {
   res.json({ stories: list });
 });
 
-app.post('/api/stories', requireAuth, (req, res) => {
+app.post('/api/stories', requireAuth, async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
   const imageData =
     typeof req.body?.image_data === 'string' && req.body.image_data.startsWith('data:image/')
@@ -706,7 +884,7 @@ app.post('/api/stories', requireAuth, (req, res) => {
 
   const now = Date.now();
   const expiresAt = now + 24 * 60 * 60 * 1000;
-  const info = db
+  const info = await db
     .prepare(
       `INSERT INTO stories (user_id, text, bg_gradient, image_data, song_id, song_title, filter_name, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -717,23 +895,25 @@ app.post('/api/stories', requireAuth, (req, res) => {
   res.status(201).json({ id: Number(info.lastInsertRowid) });
 });
 
-app.post('/api/stories/:id/view', requireAuth, (req, res) => {
+app.post('/api/stories/:id/view', requireAuth, async (req, res) => {
   const storyId = Number(req.params.id);
   if (!Number.isInteger(storyId) || storyId <= 0) {
     return res.status(400).json({ error: 'Invalid story ID.' });
   }
-  db.prepare(
+  const story = await db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found.' });
+  await db.prepare(
     'INSERT OR IGNORE INTO story_views (story_id, user_id, viewed_at) VALUES (?, ?, ?)'
   ).run(storyId, req.user.id, Date.now());
   res.json({ ok: true });
 });
 
-app.delete('/api/stories/:id', requireAuth, (req, res) => {
+app.delete('/api/stories/:id', requireAuth, async (req, res) => {
   const storyId = Number(req.params.id);
   if (!Number.isInteger(storyId) || storyId <= 0) {
     return res.status(400).json({ error: 'Invalid story ID.' });
   }
-  const info = db
+  const info = await db
     .prepare('DELETE FROM stories WHERE id = ? AND user_id = ?')
     .run(storyId, req.user.id);
   if (info.changes === 0) {
@@ -745,8 +925,8 @@ app.delete('/api/stories/:id', requireAuth, (req, res) => {
 
 // --- Community Feed (Posts, Likes, Comments, Bookmarks) ---
 
-function formatPostRow(row, meId) {
-  const comments = db
+async function formatPostRow(row, meId) {
+  const comments = await db
     .prepare(
       `SELECT c.id, c.content, c.created_at, u.id AS user_id, u.username, u.avatar_color
        FROM post_comments c
@@ -775,10 +955,10 @@ function formatPostRow(row, meId) {
   };
 }
 
-app.get('/api/posts', requireAuth, (req, res) => {
+app.get('/api/posts', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const savedOnly = req.query.saved === '1';
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT p.*, u.username, u.avatar_color, u.avatar_data,
               (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count,
@@ -792,10 +972,10 @@ app.get('/api/posts', requireAuth, (req, res) => {
     )
     .all(...(savedOnly ? [meId, meId, meId] : [meId, meId]));
 
-  res.json({ posts: rows.map((r) => formatPostRow(r, meId)) });
+  res.json({ posts: await Promise.all(rows.map((r) => formatPostRow(r, meId))) });
 });
 
-app.post('/api/posts', requireAuth, (req, res) => {
+app.post('/api/posts', requireAuth, async (req, res) => {
   const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 1000) : '';
   const imageData =
     typeof req.body?.image_data === 'string' && req.body.image_data.startsWith('data:image/')
@@ -810,7 +990,7 @@ app.post('/api/posts', requireAuth, (req, res) => {
   }
 
   const now = Date.now();
-  const info = db
+  const info = await db
     .prepare(
       'INSERT INTO posts (user_id, caption, image_data, song_id, song_title, filter_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
     )
@@ -838,39 +1018,45 @@ app.post('/api/posts', requireAuth, (req, res) => {
   res.status(201).json({ post });
 });
 
-app.post('/api/posts/:id/like', requireAuth, (req, res) => {
-  const postId = Number(req.params.id);
-  const existing = db
+app.post('/api/posts/:id/like', requireAuth, async (req, res) => {
+  const postId = parsePositiveId(req.params.id);
+  if (!postId) return res.status(400).json({ error: 'Invalid post ID.' });
+  const post = await db.prepare('SELECT id FROM posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found.' });
+  const existing = await db
     .prepare('SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?')
     .get(postId, req.user.id);
   let liked = false;
   if (existing) {
-    db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(postId, req.user.id);
+    await db.prepare('DELETE FROM post_likes WHERE post_id = ? AND user_id = ?').run(postId, req.user.id);
   } else {
-    db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
+    await db.prepare('INSERT INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
       postId,
       req.user.id,
       Date.now()
     );
     liked = true;
   }
-  const count = db.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE post_id = ?').get(postId)?.cnt || 0;
+  const count = (await db.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE post_id = ?').get(postId))?.cnt || 0;
   res.json({ liked, likes_count: count });
 });
 
-app.post('/api/posts/:id/bookmark', requireAuth, (req, res) => {
-  const postId = Number(req.params.id);
-  const existing = db
+app.post('/api/posts/:id/bookmark', requireAuth, async (req, res) => {
+  const postId = parsePositiveId(req.params.id);
+  if (!postId) return res.status(400).json({ error: 'Invalid post ID.' });
+  const post = await db.prepare('SELECT id FROM posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found.' });
+  const existing = await db
     .prepare('SELECT 1 FROM post_bookmarks WHERE post_id = ? AND user_id = ?')
     .get(postId, req.user.id);
   let bookmarked = false;
   if (existing) {
-    db.prepare('DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?').run(
+    await db.prepare('DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?').run(
       postId,
       req.user.id
     );
   } else {
-    db.prepare('INSERT INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
+    await db.prepare('INSERT INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)').run(
       postId,
       req.user.id,
       Date.now()
@@ -880,14 +1066,17 @@ app.post('/api/posts/:id/bookmark', requireAuth, (req, res) => {
   res.json({ bookmarked });
 });
 
-app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
-  const postId = Number(req.params.id);
+app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
+  const postId = parsePositiveId(req.params.id);
+  if (!postId) return res.status(400).json({ error: 'Invalid post ID.' });
+  const post = await db.prepare('SELECT id FROM posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found.' });
   const content = typeof req.body?.content === 'string' ? req.body.content.trim().slice(0, 400) : '';
   if (!content) {
     return res.status(400).json({ error: 'Comment cannot be empty.' });
   }
   const now = Date.now();
-  const info = db
+  const info = await db
     .prepare('INSERT INTO post_comments (post_id, user_id, content, created_at) VALUES (?, ?, ?, ?)')
     .run(postId, req.user.id, content, now);
 
@@ -903,9 +1092,10 @@ app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
   });
 });
 
-app.delete('/api/posts/:id', requireAuth, (req, res) => {
-  const postId = Number(req.params.id);
-  const info = db
+app.delete('/api/posts/:id', requireAuth, async (req, res) => {
+  const postId = parsePositiveId(req.params.id);
+  if (!postId) return res.status(400).json({ error: 'Invalid post ID.' });
+  const info = await db
     .prepare('DELETE FROM posts WHERE id = ? AND user_id = ?')
     .run(postId, req.user.id);
   if (info.changes === 0) {
@@ -916,23 +1106,24 @@ app.delete('/api/posts/:id', requireAuth, (req, res) => {
 
 // --- Devotee Profiles & Follow ---
 
-app.get('/api/users/:id/profile', requireAuth, (req, res) => {
-  const targetId = Number(req.params.id);
+app.get('/api/users/:id/profile', requireAuth, async (req, res) => {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user ID.' });
   const meId = req.user.id;
-  const user = db
+  const user = await db
     .prepare('SELECT id, username, avatar_color, avatar_data, bio, last_seen, created_at FROM users WHERE id = ?')
     .get(targetId);
   if (!user) return res.status(404).json({ error: 'User not found.' });
 
   const followersCount =
-    db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE following_id = ?').get(targetId)?.cnt || 0;
+    (await db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE following_id = ?').get(targetId))?.cnt || 0;
   const followingCount =
-    db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE follower_id = ?').get(targetId)?.cnt || 0;
+    (await db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE follower_id = ?').get(targetId))?.cnt || 0;
   const isFollowing = Boolean(
-    db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(meId, targetId)
+    await db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?').get(meId, targetId)
   );
 
-  const postsRows = db
+  const postsRows = await db
     .prepare(
       `SELECT p.*, u.username, u.avatar_color, u.avatar_data,
               (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likes_count,
@@ -945,31 +1136,41 @@ app.get('/api/users/:id/profile', requireAuth, (req, res) => {
     )
     .all(meId, meId, targetId);
 
+  const blockedByMe = Boolean(
+    await db
+      .prepare('SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?')
+      .get(meId, targetId)
+  );
+
   res.json({
     user: { ...user, online: isUserOnline(targetId) },
     followers_count: followersCount,
     following_count: followingCount,
     is_following: isFollowing,
-    posts: postsRows.map((r) => formatPostRow(r, meId)),
+    is_blocked_by_me: blockedByMe,
+    posts: await Promise.all(postsRows.map((r) => formatPostRow(r, meId))),
   });
 });
 
-app.post('/api/users/:id/follow', requireAuth, (req, res) => {
-  const targetId = Number(req.params.id);
+app.post('/api/users/:id/follow', requireAuth, async (req, res) => {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user ID.' });
   if (targetId === req.user.id) {
     return res.status(400).json({ error: 'You cannot follow yourself.' });
   }
-  const existing = db
+  const target = await db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  const existing = await db
     .prepare('SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?')
     .get(req.user.id, targetId);
   let following = false;
   if (existing) {
-    db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(
+    await db.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').run(
       req.user.id,
       targetId
     );
   } else {
-    db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
+    await db.prepare('INSERT INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
       req.user.id,
       targetId,
       Date.now()
@@ -977,8 +1178,94 @@ app.post('/api/users/:id/follow', requireAuth, (req, res) => {
     following = true;
   }
   const followersCount =
-    db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE following_id = ?').get(targetId)?.cnt || 0;
+    (await db.prepare('SELECT COUNT(*) AS cnt FROM follows WHERE following_id = ?').get(targetId))?.cnt || 0;
   res.json({ following, followers_count: followersCount });
+});
+
+// --- Block, Report & Admin ---
+
+app.post('/api/users/:id/block', requireAuth, async (req, res) => {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user ID.' });
+  if (targetId === req.user.id) {
+    return res.status(400).json({ error: 'You cannot block yourself.' });
+  }
+  const target = await db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  await db
+    .prepare(
+      'INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)'
+    )
+    .run(req.user.id, targetId, Date.now());
+  res.json({ ok: true, blocked: true });
+});
+
+app.delete('/api/users/:id/block', requireAuth, async (req, res) => {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user ID.' });
+  await db
+    .prepare('DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?')
+    .run(req.user.id, targetId);
+  res.json({ ok: true, blocked: false });
+});
+
+app.post('/api/reports', requireAuth, async (req, res) => {
+  const targetType = typeof req.body?.target_type === 'string' ? req.body.target_type : '';
+  const targetId = parsePositiveId(req.body?.target_id);
+  const reason =
+    typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+  const tables = { user: 'users', post: 'posts', message: 'messages' };
+  if (!tables[targetType] || !targetId || !reason) {
+    return res.status(400).json({ error: 'Invalid report.' });
+  }
+  if (targetType === 'user' && targetId === req.user.id) {
+    return res.status(400).json({ error: 'You cannot report yourself.' });
+  }
+  const target = await db.prepare(`SELECT id FROM ${tables[targetType]} WHERE id = ?`).get(targetId);
+  if (!target) return res.status(404).json({ error: 'Reported item not found.' });
+  const info = await db
+    .prepare(
+      'INSERT INTO reports (reporter_id, target_type, target_id, reason, created_at) VALUES (?, ?, ?, ?, ?)'
+    )
+    .run(req.user.id, targetType, targetId, reason, Date.now());
+  res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
+});
+
+function requireAdmin(req, res, next) {
+  const adminUsername = process.env.ADMIN_USERNAME;
+  if (
+    !adminUsername ||
+    req.user.username.toLowerCase() !== String(adminUsername).trim().toLowerCase()
+  ) {
+    return res.status(403).json({ error: 'Admin access required.' });
+  }
+  return next();
+}
+
+app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
+  const reports = await db
+    .prepare(
+      `SELECT r.id, r.target_type, r.target_id, r.reason, r.status, r.created_at,
+              u.username AS reporter_username
+       FROM reports r
+       JOIN users u ON u.id = r.reporter_id
+       ORDER BY r.id DESC
+       LIMIT 200`
+    )
+    .all();
+  res.json({ reports });
+});
+
+app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user ID.' });
+  if (targetId === req.user.id) {
+    return res.status(400).json({ error: 'You cannot delete your own account.' });
+  }
+  const target = await db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  await db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  res.json({ ok: true });
 });
 
 app.get('/api/music/search', requireAuth, async (req, res) => {
@@ -1025,10 +1312,10 @@ const wsHeartbeat = setInterval(() => {
 }, 25000);
 wsHeartbeat.unref();
 
-wss.on('connection', (ws, req) => {
+wss.on('connection', async (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const token = url.searchParams.get('token');
-  const user = getUserByToken(db, token);
+  const user = await getUserByToken(db, token).catch(() => null);
 
   if (!user) {
     ws.close(4001, 'Unauthorized');
@@ -1044,13 +1331,15 @@ wss.on('connection', (ws, req) => {
   userSet.add(ws);
 
   const now = Date.now();
-  db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now, userId);
+  await db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now, userId);
 
   if (wasOffline) {
     broadcastAll({ type: 'presence', userId, online: true, last_seen: now }, userId);
   }
 
-  ws.on('message', (raw) => {
+  const sendTimestamps = [];
+
+  ws.on('message', async (raw) => {
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -1059,6 +1348,23 @@ wss.on('connection', (ws, req) => {
     }
 
     try {
+    if (msg.type === 'dm:send' || msg.type === 'group:send') {
+      const nowTs = Date.now();
+      while (sendTimestamps.length && nowTs - sendTimestamps[0] > 60 * 1000) {
+        sendTimestamps.shift();
+      }
+      if (sendTimestamps.length >= 120) {
+        ws.send(
+          JSON.stringify({
+            type: 'message:error',
+            clientTempId: msg.clientTempId || null,
+            error: 'Too many messages. Please wait a minute and try again.',
+          })
+        );
+        return;
+      }
+      sendTimestamps.push(nowTs);
+    }
     if (msg.type === 'dm:send') {
       const receiverId = Number(msg.receiverId);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
@@ -1066,22 +1372,36 @@ wss.on('connection', (ws, req) => {
         typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
           ? msg.imageData
           : null;
-      const replyToId = parseReplyToId(msg.replyToId);
       if (!Number.isInteger(receiverId) || receiverId <= 0 || (!content && !imageData) || content.length > 4000) {
         return;
       }
-      const receiver = db.prepare('SELECT id FROM users WHERE id = ?').get(receiverId);
+      const receiver = await db.prepare('SELECT id FROM users WHERE id = ?').get(receiverId);
       if (!receiver) return;
+      if (await isBlockedEither(userId, receiverId)) {
+        ws.send(
+          JSON.stringify({
+            type: 'message:error',
+            clientTempId: msg.clientTempId || null,
+            error: 'You cannot message this user.',
+          })
+        );
+        return;
+      }
+      const replyToId = await parseReplyToId(msg.replyToId, {
+        type: 'dm',
+        userId,
+        otherId: receiverId,
+      });
 
       const ts = Date.now();
-      const info = db
+      const info = await db
         .prepare(
           `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
            VALUES (?, ?, NULL, ?, ?, ?, ?)`
         )
         .run(userId, receiverId, content, imageData, replyToId, ts);
 
-      const saved = getMessageById(Number(info.lastInsertRowid), userId);
+      const saved = await getMessageById(Number(info.lastInsertRowid), userId);
       sendToUser(userId, { type: 'dm:new', message: saved, clientTempId: msg.clientTempId || null });
       if (receiverId !== userId) {
         sendToUser(receiverId, { type: 'dm:new', message: saved });
@@ -1090,7 +1410,7 @@ wss.on('connection', (ws, req) => {
       const friendId = Number(msg.friendId);
       if (!Number.isInteger(friendId) || friendId <= 0) return;
       const ts = Date.now();
-      const info = db
+      const info = await db
         .prepare(
           `UPDATE messages
            SET read_at = ?
@@ -1103,6 +1423,8 @@ wss.on('connection', (ws, req) => {
     } else if (msg.type === 'dm:typing') {
       const receiverId = Number(msg.receiverId);
       if (!Number.isInteger(receiverId) || receiverId <= 0) return;
+      const receiver = await db.prepare('SELECT id FROM users WHERE id = ?').get(receiverId);
+      if (!receiver) return;
       sendToUser(receiverId, {
         type: 'dm:typing',
         userId,
@@ -1115,25 +1437,25 @@ wss.on('connection', (ws, req) => {
         typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
           ? msg.imageData
           : null;
-      const replyToId = parseReplyToId(msg.replyToId);
       if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
         return;
       }
-      const isMember = db
+      const isMember = await db
         .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
         .get(groupId, userId);
       if (!isMember) return;
+      const replyToId = await parseReplyToId(msg.replyToId, { type: 'group', groupId });
 
       const ts = Date.now();
-      const info = db
+      const info = await db
         .prepare(
           `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
            VALUES (?, NULL, ?, ?, ?, ?, ?)`
         )
         .run(userId, groupId, content, imageData, replyToId, ts);
 
-      const saved = getMessageById(Number(info.lastInsertRowid), userId);
-      const members = db
+      const saved = await getMessageById(Number(info.lastInsertRowid), userId);
+      const members = await db
         .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
         .all(groupId);
       for (const m of members) {
@@ -1146,7 +1468,11 @@ wss.on('connection', (ws, req) => {
     } else if (msg.type === 'group:typing') {
       const groupId = Number(msg.groupId);
       if (!Number.isInteger(groupId) || groupId <= 0) return;
-      const members = db
+      const isMember = await db
+        .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
+        .get(groupId, userId);
+      if (!isMember) return;
+      const members = await db
         .prepare('SELECT user_id FROM group_members WHERE group_id = ?')
         .all(groupId);
       for (const m of members) {
@@ -1165,20 +1491,28 @@ wss.on('connection', (ws, req) => {
       const emoji = typeof msg.emoji === 'string' ? msg.emoji.trim().slice(0, 8) : '';
       if (!Number.isInteger(messageId) || !emoji) return;
 
-      const m = db.prepare('SELECT * FROM messages WHERE id = ? AND deleted_at IS NULL').get(messageId);
+      const m = await db.prepare('SELECT * FROM messages WHERE id = ? AND deleted_at IS NULL').get(messageId);
       if (!m) return;
+      if (m.group_id) {
+        const isMember = await db
+          .prepare('SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ?')
+          .get(m.group_id, userId);
+        if (!isMember) return;
+      } else if (m.sender_id !== userId && m.receiver_id !== userId) {
+        return;
+      }
 
-      const existing = db
+      const existing = await db
         .prepare('SELECT emoji FROM message_reactions WHERE message_id = ? AND user_id = ?')
         .get(messageId, userId);
 
       if (existing && existing.emoji === emoji) {
-        db.prepare('DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?').run(
+        await db.prepare('DELETE FROM message_reactions WHERE message_id = ? AND user_id = ?').run(
           messageId,
           userId
         );
       } else {
-        db.prepare(
+        await db.prepare(
           `INSERT INTO message_reactions (message_id, user_id, emoji)
            VALUES (?, ?, ?)
            ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji`
@@ -1186,31 +1520,31 @@ wss.on('connection', (ws, req) => {
       }
 
       const targetIds = m.group_id
-        ? db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(m.group_id).map((r) => r.user_id)
+        ? (await db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(m.group_id)).map((r) => r.user_id)
         : Array.from(new Set([m.sender_id, m.receiver_id]));
 
       for (const tid of targetIds) {
         sendToUser(tid, {
           type: 'message:reacted',
           messageId,
-          reactions: getReactionsForMessage(messageId, tid),
+          reactions: await getReactionsForMessage(messageId, tid),
         });
       }
     } else if (msg.type === 'message:unsend') {
       const messageId = Number(msg.messageId);
       if (!Number.isInteger(messageId)) return;
-      const m = db.prepare('SELECT * FROM messages WHERE id = ? AND sender_id = ?').get(messageId, userId);
+      const m = await db.prepare('SELECT * FROM messages WHERE id = ? AND sender_id = ?').get(messageId, userId);
       if (!m || m.deleted_at) return;
 
       const deletedAt = Date.now();
-      db.prepare('UPDATE messages SET content = ?, image_data = NULL, deleted_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE messages SET content = ?, image_data = NULL, deleted_at = ? WHERE id = ?').run(
         '',
         deletedAt,
         messageId
       );
 
       const targetIds = m.group_id
-        ? db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(m.group_id).map((r) => r.user_id)
+        ? (await db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(m.group_id)).map((r) => r.user_id)
         : Array.from(new Set([m.sender_id, m.receiver_id]));
 
       for (const tid of targetIds) {
@@ -1232,23 +1566,32 @@ wss.on('connection', (ws, req) => {
     }
   });
 
-  ws.on('close', () => {
+  ws.on('close', async () => {
     const set = onlineSockets.get(userId);
     if (!set) return;
     set.delete(ws);
     if (set.size === 0) {
       onlineSockets.delete(userId);
       const lastSeen = Date.now();
-      db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(lastSeen, userId);
+      try {
+        await db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(lastSeen, userId);
+      } catch {}
       broadcastAll({ type: 'presence', userId, online: false, last_seen: lastSeen });
     }
   });
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`Devotees Connect server running at http://localhost:${PORT}`);
-  });
+  initDb()
+    .then(() => {
+      server.listen(PORT, () => {
+        console.log(`Devotees Connect server running at http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Database initialization failed:', err);
+      process.exit(1);
+    });
 }
 
-module.exports = { app, server };
+module.exports = { app, server, initDb };

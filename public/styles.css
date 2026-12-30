@@ -3041,3 +3041,8 @@ body {
   background-color: transparent !important;
   background-image: none !important;
 }
+
+.load-older-btn {
+  display: block;
+  margin: 8px auto 16px;
+}

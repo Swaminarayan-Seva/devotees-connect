@@ -1,21 +1,22 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { WebSocket } = require('ws');
-const { server } = require('../src/server');
+const { server, initDb } = require('../src/server');
 const { db } = require('../src/db');
 
 let baseUrl = '';
 let wsUrl = '';
 
-function cleanTestUsers() {
-  db.exec(`
-    DELETE FROM groups WHERE name = 'Friends Lounge';
-    DELETE FROM users WHERE username IN ('Alice', 'Bob');
+async function cleanTestUsers() {
+  await db.exec(`
+    DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle');
+    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve');
   `);
 }
 
 test.before(async () => {
-  cleanTestUsers();
+  await initDb();
+  await cleanTestUsers();
   await new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
@@ -27,7 +28,7 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  cleanTestUsers();
+  await cleanTestUsers();
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -37,6 +38,39 @@ function connectWs(token) {
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
+}
+
+function waitNoEvent(ws, type, ms = 400) {
+  return new Promise((resolve) => {
+    function handler(raw) {
+      const data = JSON.parse(raw.toString());
+      if (data.type === type) {
+        cleanup();
+        resolve(data);
+      }
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(null);
+    }, ms);
+    function cleanup() {
+      clearTimeout(timer);
+      ws.off('message', handler);
+    }
+    ws.on('message', handler);
+  });
+}
+
+async function apiJson(path, token, options = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}),
+    },
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
 }
 
 function waitForEvent(ws, type) {
@@ -177,4 +211,213 @@ test('auth, DM, reactions, unsend, stories, feed posts, and follow', async () =>
 
   wsAlice.close();
   wsBob.close();
+});
+
+test('must-fix audit fixes (except photo payloads)', async () => {
+  // Short password + reserved username rejected
+  const shortPw = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Carol', password: 'short' }),
+  });
+  assert.equal(shortPw.status, 400);
+
+  const reserved = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Swamiji', password: 'longenough1' }),
+  });
+  assert.equal(reserved.status, 400);
+
+  const carol = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Carol', password: 'carolpass1' }),
+  });
+  assert.equal(carol.status, 201);
+  const dave = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Dave', password: 'davepass1' }),
+  });
+  assert.equal(dave.status, 201);
+
+  const aliceLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Alice', password: 'secret123' }),
+  });
+  const bobLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Bob', password: 'bobpass99' }),
+  });
+  const alice = aliceLogin.data;
+  const bob = bobLogin.data;
+
+  // Session token is stored hashed, not raw
+  const sessionRow = await db
+    .prepare('SELECT token FROM sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 1')
+    .get(alice.user.id);
+  assert.notEqual(sessionRow.token, alice.token);
+  assert.equal(sessionRow.token.length, 64);
+
+  // Private Alice-Bob message; Carol replying with its id must not leak preview
+  const secret = await apiJson(`/api/messages/dm/${bob.user.id}`, alice.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'private secret for bob', imageData: null, replyToId: null }),
+  });
+  assert.equal(secret.status, 201);
+  const secretId = secret.data.message.id;
+
+  const leakAttempt = await apiJson(`/api/messages/dm/${dave.data.user.id}`, carol.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'hi dave', imageData: null, replyToId: secretId }),
+  });
+  assert.equal(leakAttempt.status, 201);
+  assert.equal(leakAttempt.data.message.reply_to_id, null);
+  assert.equal(leakAttempt.data.message.reply_preview, null);
+
+  // Legit reply in same conversation still works
+  const legitReply = await apiJson(`/api/messages/dm/${alice.user.id}`, bob.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'replying to secret', imageData: null, replyToId: secretId }),
+  });
+  assert.equal(legitReply.data.message.reply_preview.content, 'private secret for bob');
+
+  // Non-participant reaction is rejected (no broadcast to Alice)
+  const wsAlice = await connectWs(alice.token);
+  const wsCarol = await connectWs(carol.data.token);
+  const noReact = waitNoEvent(wsAlice, 'message:reacted');
+  wsCarol.send(JSON.stringify({ type: 'message:react', messageId: secretId, emoji: '🔥' }));
+  assert.equal(await noReact, null);
+
+  // Clear-for-me: Alice clears, Bob keeps history
+  const keepMsg = await apiJson(`/api/messages/dm/${bob.user.id}`, alice.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'keep for bob', imageData: null, replyToId: null }),
+  });
+  assert.equal(keepMsg.status, 201);
+  const cleared = await apiJson(`/api/chats/dm/${bob.user.id}`, alice.token, { method: 'DELETE' });
+  assert.equal(cleared.status, 200);
+  const aliceHistory = await apiJson(`/api/messages/dm/${bob.user.id}`, alice.token);
+  assert.ok(!aliceHistory.data.messages.some((m) => m.content === 'keep for bob'));
+  const bobHistory = await apiJson(`/api/messages/dm/${alice.user.id}`, bob.token);
+  assert.ok(bobHistory.data.messages.some((m) => m.content === 'keep for bob'));
+
+  // History returns LATEST 300 + beforeId paging for older
+  const baseTs = Date.now();
+  for (let start = 0; start < 305; start += 100) {
+    const values = [];
+    for (let i = start; i < Math.min(start + 100, 305); i += 1) {
+      values.push(`(${bob.user.id}, ${alice.user.id}, NULL, 'seed-${i}', NULL, NULL, ${baseTs + i})`);
+    }
+    await db.exec(
+      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
+       VALUES ${values.join(', ')}`
+    );
+  }
+  const latest = await apiJson(`/api/messages/dm/${bob.user.id}`, alice.token);
+  assert.equal(latest.data.messages.length, 300);
+  assert.equal(latest.data.messages[299].content, 'seed-304');
+  assert.equal(latest.data.messages[0].content, 'seed-5');
+  assert.equal(latest.data.has_more, true);
+  const older = await apiJson(
+    `/api/messages/dm/${bob.user.id}?beforeId=${latest.data.oldest_id}`,
+    alice.token
+  );
+  assert.deepEqual(
+    older.data.messages.map((m) => m.content),
+    ['seed-0', 'seed-1', 'seed-2', 'seed-3', 'seed-4']
+  );
+
+  // Invalid IDs -> 404/400, never 500
+  assert.equal((await apiJson('/api/posts/999999/like', alice.token, { method: 'POST' })).status, 404);
+  assert.equal((await apiJson('/api/posts/999999/bookmark', alice.token, { method: 'POST' })).status, 404);
+  assert.equal(
+    (await apiJson('/api/posts/999999/comments', alice.token, {
+      method: 'POST',
+      body: JSON.stringify({ content: 'hi' }),
+    })).status,
+    404
+  );
+  assert.equal((await apiJson('/api/users/999999/follow', alice.token, { method: 'POST' })).status, 404);
+  assert.equal((await apiJson('/api/stories/999999/view', alice.token, { method: 'POST' })).status, 404);
+  assert.equal((await apiJson('/api/users/abc/profile', alice.token)).status, 400);
+  assert.equal((await apiJson('/api/users/999999/profile', alice.token)).status, 404);
+
+  // Group creation with non-existent member: 400 and no partial group
+  const badGroup = await apiJson('/api/groups', alice.token, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Test Circle', memberIds: [bob.user.id, 999999] }),
+  });
+  assert.equal(badGroup.status, 400);
+  const orphan = await db.prepare("SELECT id FROM groups WHERE name = 'Test Circle'").get();
+  assert.equal(orphan, undefined);
+
+  // Block: Dave blocks Carol; neither direction can DM
+  const blocked = await apiJson(`/api/users/${carol.data.user.id}/block`, dave.data.token, {
+    method: 'POST',
+  });
+  assert.equal(blocked.status, 200);
+  const carolToDave = await apiJson(`/api/messages/dm/${dave.data.user.id}`, carol.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'are you there', imageData: null, replyToId: null }),
+  });
+  assert.equal(carolToDave.status, 403);
+  const daveToCarol = await apiJson(`/api/messages/dm/${carol.data.user.id}`, dave.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'sorry', imageData: null, replyToId: null }),
+  });
+  assert.equal(daveToCarol.status, 403);
+  const wsError = waitForEvent(wsCarol, 'message:error');
+  wsCarol.send(
+    JSON.stringify({ type: 'dm:send', receiverId: dave.data.user.id, content: 'ws hi', clientTempId: 'b1' })
+  );
+  assert.equal((await wsError).error, 'You cannot message this user.');
+  await apiJson(`/api/users/${carol.data.user.id}/block`, dave.data.token, { method: 'DELETE' });
+  const afterUnblock = await apiJson(`/api/messages/dm/${dave.data.user.id}`, carol.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'unblocked hi', imageData: null, replyToId: null }),
+  });
+  assert.equal(afterUnblock.status, 201);
+
+  // Invite code only when INVITE_CODE is set
+  process.env.INVITE_CODE = 'test-invite-123';
+  try {
+    const noInvite = await apiJson('/api/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ username: 'Eve', password: 'evepassword1' }),
+    });
+    assert.equal(noInvite.status, 403);
+    const withInvite = await apiJson('/api/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ username: 'Eve', password: 'evepassword1', invite_code: 'test-invite-123' }),
+    });
+    assert.equal(withInvite.status, 201);
+  } finally {
+    delete process.env.INVITE_CODE;
+  }
+
+  // Report + admin (only when ADMIN_USERNAME matches)
+  const report = await apiJson('/api/reports', carol.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ target_type: 'user', target_id: dave.data.user.id, reason: 'test report' }),
+  });
+  assert.equal(report.status, 201);
+  assert.equal((await apiJson('/api/admin/reports', carol.data.token)).status, 403);
+  process.env.ADMIN_USERNAME = 'Alice';
+  try {
+    const adminReports = await apiJson('/api/admin/reports', alice.token);
+    assert.equal(adminReports.status, 200);
+    assert.ok(adminReports.data.reports.some((r) => r.reason === 'test report'));
+    const eveRow = await db.prepare("SELECT id FROM users WHERE username = 'Eve'").get();
+    const del = await apiJson(`/api/admin/users/${eveRow.id}`, alice.token, { method: 'DELETE' });
+    assert.equal(del.status, 200);
+  } finally {
+    delete process.env.ADMIN_USERNAME;
+  }
+
+  // Expired session rejected
+  await db
+    .prepare('UPDATE sessions SET created_at = ? WHERE user_id = ?')
+    .run(Date.now() - 31 * 24 * 60 * 60 * 1000, carol.data.user.id);
+  assert.equal((await apiJson('/api/me', carol.data.token)).status, 401);
+
+  wsAlice.close();
+  wsCarol.close();
 });

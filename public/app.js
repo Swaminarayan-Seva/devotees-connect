@@ -37,6 +37,8 @@ const state = {
   activeNav: 'chats',
   activeChat: null,
   messages: [],
+  hasOlderMessages: false,
+  loadingOlderMessages: false,
   replyTo: null,
   chatImageData: null,
   postImageData: null,
@@ -72,6 +74,10 @@ const authUsername = document.getElementById('auth-username');
 const authPassword = document.getElementById('auth-password');
 const authError = document.getElementById('auth-error');
 const authSubmit = document.getElementById('auth-submit');
+const authGreeting = document.getElementById('auth-greeting');
+const inviteField = document.getElementById('invite-field');
+const authInvite = document.getElementById('auth-invite');
+const passwordHint = document.getElementById('password-hint');
 const togglePasswordBtn = document.getElementById('toggle-password');
 
 const navChatsBtn = document.getElementById('nav-chats');
@@ -206,6 +212,29 @@ document.querySelectorAll('.palette-chip').forEach((chip) => {
 });
 
 // ---------- Helpers ----------
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeColor(color) {
+  return /^#[0-9a-fA-F]{3,8}$/.test(String(color || '')) ? color : '#d97706';
+}
+
+function safeGradient(value) {
+  const v = String(value || '');
+  if (/^linear-gradient\([0-9a-zA-Z#(),. %\-]+\)$/.test(v)) return v;
+  return STORY_GRADIENTS[0];
+}
+
+function safeFilterName(value) {
+  return IG_FILTERS.some((f) => f.id === value) ? value : 'normal';
+}
+
 function initials(name) {
   const parts = String(name || '?').trim().split(/\s+/);
   if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
@@ -214,7 +243,7 @@ function initials(name) {
 
 function setAvatarContent(el, name, color, avatarData) {
   if (!el) return;
-  el.style.background = color || '#d97706';
+  el.style.background = safeColor(color);
   el.innerHTML = '';
   if (avatarData) {
     const img = document.createElement('img');
@@ -310,6 +339,14 @@ function setAuthMode(mode) {
   tabRegister.setAttribute('aria-selected', String(mode === 'register'));
   authSubmit.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
   authPassword.setAttribute('autocomplete', mode === 'login' ? 'current-password' : 'new-password');
+  if (authGreeting) {
+    authGreeting.textContent =
+      mode === 'login'
+        ? 'Jay Swaminarayan • Sign in to continue'
+        : 'Jay Swaminarayan • Create your account';
+  }
+  if (inviteField) inviteField.classList.toggle('hidden', mode !== 'register');
+  if (passwordHint) passwordHint.classList.toggle('hidden', mode !== 'register');
   authError.classList.add('hidden');
 }
 
@@ -329,12 +366,21 @@ authForm.addEventListener('submit', async (e) => {
     authError.classList.remove('hidden');
     return;
   }
+  if (state.authMode === 'register' && password.length < 8) {
+    authError.textContent = 'Password must be at least 8 characters.';
+    authError.classList.remove('hidden');
+    return;
+  }
   authSubmit.disabled = true;
   try {
     const endpoint = state.authMode === 'login' ? '/api/login' : '/api/register';
     const data = await api(endpoint, {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({
+        username,
+        password,
+        invite_code: state.authMode === 'register' ? authInvite?.value.trim() || '' : undefined,
+      }),
     });
     state.token = data.token;
     state.me = data.user;
@@ -566,17 +612,11 @@ function handleWsEvent(ev) {
     }
   } else if (ev.type === 'story:new' || ev.type === 'story:deleted') {
     loadStories();
-  } else if (ev.type === 'chat:cleared') {
-    const f = state.friends.find((x) => x.id === ev.otherId);
-    if (f) {
-      f.last_message = null;
-      f.unread_count = 0;
+  } else if (ev.type === 'group:member-left') {
+    loadChats();
+    if (state.activeChat?.type === 'group' && state.activeChat.id === ev.groupId) {
+      openChat('group', ev.groupId).catch(() => {});
     }
-    if (state.activeChat?.type === 'dm' && state.activeChat.id === ev.otherId) {
-      state.messages = [];
-      renderMessages();
-    }
-    renderChatList();
   } else if (ev.type === 'group:deleted') {
     state.groups = state.groups.filter((g) => g.id !== ev.groupId);
     if (state.activeChat?.type === 'group' && state.activeChat.id === ev.groupId) {
@@ -667,11 +707,11 @@ function renderStatusWorkspaceList() {
       body.className = 'chat-item-body';
       body.innerHTML = `
         <div class="chat-item-top">
-          <span class="chat-item-name">${b.username}</span>
+          <span class="chat-item-name">${escapeHtml(b.username)}</span>
           <span class="chat-item-time">${formatSidebarTime(lastItem.created_at)} ${formatClock(lastItem.created_at)}</span>
         </div>
         <div class="chat-item-bottom">
-          <span class="chat-item-preview">${lastItem.song_title ? `🎵 ${lastItem.song_title}` : lastItem.text || '📷 Photo status'}</span>
+          <span class="chat-item-preview">${lastItem.song_title ? `🎵 ${escapeHtml(lastItem.song_title)}` : escapeHtml(lastItem.text || '📷 Photo status')}</span>
         </div>
       `;
       row.append(ring, body);
@@ -1004,14 +1044,14 @@ function renderStorySlide() {
   });
 
   storyViewerAvatar.textContent = initials(bucket.username);
-  storyViewerAvatar.style.background = bucket.avatar_color;
+  storyViewerAvatar.style.background = safeColor(bucket.avatar_color);
   storyViewerName.textContent = bucket.user_id === state.me.id ? 'Your Story' : bucket.username;
   storyViewerTime.textContent = formatClock(item.created_at);
-  storyViewerStage.style.background = item.bg_gradient;
+  storyViewerStage.style.background = safeGradient(item.bg_gradient);
 
   if (item.image_data) {
     storyViewerImg.src = item.image_data;
-    storyViewerImg.className = `filter-${item.filter_name || 'normal'}`;
+    storyViewerImg.className = `filter-${safeFilterName(item.filter_name)}`;
     storyViewerStage.classList.add('has-photo');
   } else {
     storyViewerImg.className = 'hidden';
@@ -1025,7 +1065,7 @@ function renderStorySlide() {
     storyViewerMusic.classList.remove('hidden');
     storyViewerMusic.innerHTML = `
       <span class="eq-bars"><span></span><span></span><span></span></span>
-      <span>🎵 ${item.song_title || 'Playing Song'}</span>
+      <span>🎵 ${escapeHtml(item.song_title || 'Playing Song')}</span>
     `;
     if (!state.storyMuted) window.musicPlayer.play(item.song_id);
     else window.musicPlayer.stop();
@@ -1212,9 +1252,9 @@ function buildPostCard(p) {
   authorBtn.type = 'button';
   authorBtn.className = 'post-author-btn';
   authorBtn.innerHTML = `
-    <div class="avatar" style="background:${p.avatar_color}">${initials(p.username)}</div>
+    <div class="avatar" style="background:${safeColor(p.avatar_color)}">${escapeHtml(initials(p.username))}</div>
     <div>
-      <strong>${p.username}</strong>
+      <strong>${escapeHtml(p.username)}</strong>
       <span>${formatSidebarTime(p.created_at)} • ${formatClock(p.created_at)}</span>
     </div>
   `;
@@ -1242,8 +1282,8 @@ function buildPostCard(p) {
     mBtn.type = 'button';
     mBtn.className = `music-badge-btn${isPlaying ? ' playing' : ''}`;
     mBtn.innerHTML = isPlaying
-      ? `<span class="eq-bars"><span></span><span></span><span></span></span><span>🎵 ${p.song_title} • Playing</span>`
-      : `<span>🎵 ${p.song_title} • Play</span>`;
+      ? `<span class="eq-bars"><span></span><span></span><span></span></span><span>🎵 ${escapeHtml(p.song_title || 'Song')} • Playing</span>`
+      : `<span>🎵 ${escapeHtml(p.song_title || 'Song')} • Play</span>`;
     mBtn.addEventListener('click', () => {
       if (state.playingPostId === p.id) {
         window.musicPlayer.stop();
@@ -1261,7 +1301,7 @@ function buildPostCard(p) {
     const mediaWrap = document.createElement('div');
     mediaWrap.className = 'post-media-wrap';
     const img = document.createElement('img');
-    img.className = `post-media filter-${p.filter_name || 'normal'}`;
+    img.className = `post-media filter-${safeFilterName(p.filter_name)}`;
     img.src = p.image_data;
     img.alt = p.caption || 'Shared photo';
     mediaWrap.appendChild(img);
@@ -1443,10 +1483,10 @@ async function openUserProfile(userId) {
   const hero = document.createElement('div');
   hero.className = 'profile-hero-row';
   hero.innerHTML = `
-    <div class="avatar${u.online ? ' online' : ''}" style="background:${u.avatar_color}">${initials(u.username)}</div>
+    <div class="avatar${u.online ? ' online' : ''}" style="background:${safeColor(u.avatar_color)}">${escapeHtml(initials(u.username))}</div>
     <div style="flex:1">
-      <h3 style="margin:0 0 4px">${u.username}</h3>
-      <p style="margin:0 0 8px;font-size:0.85rem;color:var(--text-secondary)">${u.bio || ''}</p>
+      <h3 style="margin:0 0 4px">${escapeHtml(u.username)}</h3>
+      <p style="margin:0 0 8px;font-size:0.85rem;color:var(--text-secondary)">${escapeHtml(u.bio || '')}</p>
       <div class="profile-stats">
         <span><strong>${data.posts.length}</strong> posts</span>
         <span><strong>${data.followers_count}</strong> followers</span>
@@ -1479,7 +1519,34 @@ async function openUserProfile(userId) {
       switchNav('chats');
       openChat('dm', u.id);
     });
-    btns.append(fBtn, mBtn);
+    const blockBtn = document.createElement('button');
+    blockBtn.type = 'button';
+    blockBtn.className = 'btn-secondary';
+    blockBtn.textContent = data.is_blocked_by_me ? 'Unblock' : 'Block';
+    blockBtn.addEventListener('click', async () => {
+      const action = data.is_blocked_by_me ? 'Unblock' : 'Block';
+      if (!window.confirm(`${action} ${u.username}?`)) return;
+      await api(`/api/users/${u.id}/block`, {
+        method: data.is_blocked_by_me ? 'DELETE' : 'POST',
+      });
+      openUserProfile(u.id);
+    });
+
+    const reportBtn = document.createElement('button');
+    reportBtn.type = 'button';
+    reportBtn.className = 'btn-secondary';
+    reportBtn.textContent = 'Report';
+    reportBtn.addEventListener('click', async () => {
+      const reason = window.prompt(`Why are you reporting ${u.username}?`);
+      if (!reason || !reason.trim()) return;
+      await api('/api/reports', {
+        method: 'POST',
+        body: JSON.stringify({ target_type: 'user', target_id: u.id, reason: reason.trim() }),
+      });
+      alert('Report sent. Thank you.');
+    });
+
+    btns.append(fBtn, mBtn, blockBtn, reportBtn);
     profileModalBody.appendChild(btns);
   }
 
@@ -1629,6 +1696,7 @@ async function openChat(type, id) {
     if (friend) friend.unread_count = 0;
     const data = await api(`/api/messages/dm/${id}`);
     state.messages = data.messages || [];
+    state.hasOlderMessages = Boolean(data.has_more);
     if (friend && data.friend) {
       friend.online = data.friend.online;
       friend.last_seen = data.friend.last_seen;
@@ -1636,6 +1704,7 @@ async function openChat(type, id) {
   } else {
     const data = await api(`/api/messages/group/${id}`);
     state.messages = data.messages || [];
+    state.hasOlderMessages = Boolean(data.has_more);
     const idx = state.groups.findIndex((g) => g.id === id);
     if (idx !== -1 && data.group) state.groups[idx] = { ...state.groups[idx], ...data.group };
   }
@@ -1677,7 +1746,7 @@ function updateActiveHeader() {
     const group = state.groups.find((g) => g.id === id);
     if (!group) return;
     activeAvatar.textContent = initials(group.name);
-    activeAvatar.style.background = group.avatar_color;
+    activeAvatar.style.background = safeColor(group.avatar_color);
     activeAvatar.className = 'avatar';
     activeTitle.textContent = group.name;
     if (typing) {
@@ -1698,8 +1767,11 @@ document.getElementById('back-btn').addEventListener('click', () => {
 document.getElementById('delete-chat-btn').addEventListener('click', async () => {
   if (!state.activeChat) return;
   const { type, id } = state.activeChat;
-  const label = type === 'dm' ? 'all messages in this chat' : 'this group chat';
-  if (!window.confirm(`Delete ${label}?`)) return;
+  const question =
+    type === 'dm'
+      ? 'Clear this chat for you only? The other person will keep their copy.'
+      : 'Leave this group? The group and its messages will remain for other members.';
+  if (!window.confirm(question)) return;
 
   if (type === 'dm') {
     await api(`/api/chats/dm/${id}`, { method: 'DELETE' });
@@ -1709,6 +1781,7 @@ document.getElementById('delete-chat-btn').addEventListener('click', async () =>
       f.unread_count = 0;
     }
     state.messages = [];
+    state.hasOlderMessages = false;
     renderMessages();
   } else {
     await api(`/api/chats/group/${id}`, { method: 'DELETE' });
@@ -1737,8 +1810,43 @@ function appendOrUpdateMessage(msg, clientTempId) {
   }
 }
 
+async function loadOlderMessages() {
+  if (!state.activeChat || state.loadingOlderMessages) return;
+  const oldest = state.messages.find((m) => m.id);
+  if (!oldest) return;
+  state.loadingOlderMessages = true;
+  const prevHeight = messagesScroll.scrollHeight;
+  try {
+    const { type, id } = state.activeChat;
+    const endpoint =
+      type === 'dm'
+        ? `/api/messages/dm/${id}?beforeId=${oldest.id}`
+        : `/api/messages/group/${id}?beforeId=${oldest.id}`;
+    const data = await api(endpoint);
+    const existingIds = new Set(state.messages.map((m) => m.id));
+    const older = (data.messages || []).filter((m) => !existingIds.has(m.id));
+    state.messages = [...older, ...state.messages];
+    state.hasOlderMessages = Boolean(data.has_more);
+    renderMessages();
+    messagesScroll.scrollTop = messagesScroll.scrollHeight - prevHeight;
+  } catch (err) {
+    alert(err.message || 'Could not load older messages.');
+  } finally {
+    state.loadingOlderMessages = false;
+  }
+}
+
 function renderMessages(scrollToBottom = false) {
   messagesList.innerHTML = '';
+  if (state.hasOlderMessages) {
+    const olderBtn = document.createElement('button');
+    olderBtn.type = 'button';
+    olderBtn.className = 'btn-secondary btn-sm load-older-btn';
+    olderBtn.textContent = state.loadingOlderMessages ? 'Loading...' : 'Load older messages';
+    olderBtn.disabled = state.loadingOlderMessages;
+    olderBtn.addEventListener('click', loadOlderMessages);
+    messagesList.appendChild(olderBtn);
+  }
   let lastDate = '';
 
   for (const m of state.messages) {
@@ -1762,7 +1870,7 @@ function renderMessages(scrollToBottom = false) {
     if (!isOut && state.activeChat?.type === 'group') {
       const senderEl = document.createElement('div');
       senderEl.className = 'bubble-sender';
-      senderEl.style.color = m.sender_avatar_color || 'var(--accent)';
+      senderEl.style.color = safeColor(m.sender_avatar_color);
       senderEl.textContent = m.sender_username;
       bubble.appendChild(senderEl);
     }

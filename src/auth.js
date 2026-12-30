@@ -57,8 +57,8 @@ function validateUsername(raw) {
 }
 
 function validatePassword(raw) {
-  if (typeof raw !== 'string' || raw.length < 4) {
-    return { ok: false, error: 'Password must be at least 4 characters.' };
+  if (typeof raw !== 'string' || raw.length < 8) {
+    return { ok: false, error: 'Password must be at least 8 characters.' };
   }
   if (raw.length > 128) {
     return { ok: false, error: 'Password is too long.' };
@@ -66,34 +66,65 @@ function validatePassword(raw) {
   return { ok: true, password: raw };
 }
 
-function createSession(db, userId) {
+const RESERVED_USERNAMES = new Set([
+  'admin', 'administrator', 'swamiji', 'maharaj', 'shreejimaharaj',
+  'bhagwanswaminarayan', 'swaminarayan', 'system', 'support', 'moderator',
+  'mod', 'devoteesconnect', 'official', 'root', 'owner', 'staff', 'help',
+  'security', 'verified', 'team',
+]);
+
+function isReservedUsername(username) {
+  const key = String(username || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return RESERVED_USERNAMES.has(key);
+}
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+// Only a SHA-256 hash of the session token is stored, so a database leak
+// does not hand out usable login tokens.
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+async function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
-  db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(
-    token,
+  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(
+    hashToken(token),
     userId,
     now
   );
   return token;
 }
 
-function getUserByToken(db, token) {
+async function getUserByToken(db, token) {
   if (!token || typeof token !== 'string') return null;
-  const row = db
+  const row = await db
     .prepare(
-      `SELECT u.id, u.username, u.avatar_color, u.avatar_data, u.bio, u.last_seen, u.created_at
+      `SELECT u.id, u.username, u.avatar_color, u.avatar_data, u.bio, u.last_seen, u.created_at,
+              s.created_at AS session_created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
     )
-    .get(token);
-  return row || null;
+    .get(hashToken(token));
+  if (!row) return null;
+  if (Date.now() - row.session_created_at > SESSION_TTL_MS) {
+    await deleteSession(db, token);
+    return null;
+  }
+  const { session_created_at, ...user } = row;
+  return user;
 }
 
-function deleteSession(db, token) {
+async function deleteSession(db, token) {
   if (!token) return;
-  db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  await db.prepare('DELETE FROM sessions WHERE token = ?').run(hashToken(token));
 }
+
+// Verified against when the username does not exist, so login timing does
+// not reveal which usernames are registered.
+const DUMMY_PASSWORD_HASH = hashPassword('dummy-password-for-login-timing');
 
 module.exports = {
   pickAvatarColor,
@@ -101,7 +132,9 @@ module.exports = {
   verifyPassword,
   validateUsername,
   validatePassword,
+  isReservedUsername,
   createSession,
   getUserByToken,
   deleteSession,
+  DUMMY_PASSWORD_HASH,
 };

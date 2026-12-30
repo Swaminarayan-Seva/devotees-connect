@@ -93,7 +93,7 @@
             </div>
             <div>
               <h1>Devotees Connect</h1>
-              <p class="auth-greeting">Jay Swaminarayan • Sign in to continue</p>
+              <p class="auth-greeting" id="auth-greeting">Jay Swaminarayan • Sign in to continue</p>
             </div>
             <button
               id="auth-theme-toggle"
@@ -179,6 +179,24 @@
                 </button>
               </div>
             </div>
+
+            <div class="field hidden" id="invite-field">
+              <label for="auth-invite">Invite Code (if given to you)</label>
+              <div class="input-icon-wrap">
+                <input
+                  id="auth-invite"
+                  name="invite_code"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Enter invite code"
+                  maxlength="128"
+                />
+              </div>
+            </div>
+
+            <p class="auth-note hidden" id="password-hint">
+              Password must be at least 8 characters.
+            </p>
 
             <div id="auth-error" class="auth-error hidden" role="alert"></div>
 
@@ -887,11 +905,7 @@
     <canvas id="cursor-canvas" class="cursor-canvas" aria-hidden="true"></canvas>
     <div id="cursor-glow" class="cursor-glow" aria-hidden="true"></div>
     <div id="cursor-dot" class="cursor-dot" aria-hidden="true"></div>
-    <script>
-      if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-        window.BACKEND_URL = 'https://devotees-connect.onrender.com';
-      }
-    </script>
+    <script src="/config.js"></script>
     <script src="/music.js"></script>
     <script src="/app.js"></script>
   </body>
