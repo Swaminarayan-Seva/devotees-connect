@@ -826,9 +826,44 @@ function parseSongTrim(body, songId) {
 
 // --- Stories (24h Instagram-style) ---
 
+// Expired stories (including photo image_data) must not stay in Turso
+// forever. Clean them up opportunistically on story list/create, throttled
+// to at most once per hour per process so normal requests do not add
+// writes. STORY_CLEANUP_INTERVAL_MS can override (tests set it to 0).
+const STORY_CLEANUP_INTERVAL_MS = (() => {
+  const parsed = Number(process.env.STORY_CLEANUP_INTERVAL_MS);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 60 * 60 * 1000;
+})();
+let lastStoryCleanupAt = 0;
+let storyCleanupInFlight = null;
+
+async function cleanupExpiredStories(now = Date.now()) {
+  if (storyCleanupInFlight) return storyCleanupInFlight;
+  if (now - lastStoryCleanupAt < STORY_CLEANUP_INTERVAL_MS) return;
+  lastStoryCleanupAt = now;
+  storyCleanupInFlight = (async () => {
+    try {
+      await db
+        .prepare(
+          'DELETE FROM story_views WHERE story_id IN (SELECT id FROM stories WHERE expires_at <= ?)'
+        )
+        .run(now);
+      await db.prepare('DELETE FROM stories WHERE expires_at <= ?').run(now);
+    } catch (err) {
+      // Cleanup must never break the story response; retry on a later request.
+      console.error('Expired story cleanup failed:', err);
+      lastStoryCleanupAt = 0;
+    } finally {
+      storyCleanupInFlight = null;
+    }
+  })();
+  return storyCleanupInFlight;
+}
+
 app.get('/api/stories', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const now = Date.now();
+  await cleanupExpiredStories(now);
   const rows = await db
     .prepare(
       `SELECT s.*, u.username, u.avatar_color, u.avatar_data,
@@ -906,6 +941,7 @@ app.post('/api/stories', requireAuth, async (req, res) => {
   }
 
   const now = Date.now();
+  await cleanupExpiredStories(now);
   const expiresAt = now + 24 * 60 * 60 * 1000;
   const info = await db
     .prepare(

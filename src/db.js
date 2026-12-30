@@ -127,6 +127,9 @@ function initDb() {
     expires_at INTEGER NOT NULL
   );
 
+  CREATE INDEX IF NOT EXISTS idx_stories_expires_at
+    ON stories (expires_at);
+
   CREATE TABLE IF NOT EXISTS story_views (
     story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

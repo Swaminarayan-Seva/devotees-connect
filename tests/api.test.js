@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { WebSocket } = require('ws');
+// Disable the hourly story-cleanup throttle so tests can verify cleanup.
+process.env.STORY_CLEANUP_INTERVAL_MS = '0';
 const { server, initDb } = require('../src/server');
 const { db } = require('../src/db');
 
@@ -10,7 +12,7 @@ let wsUrl = '';
 async function cleanTestUsers() {
   await db.exec(`
     DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle');
-    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace');
+    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Heidi');
   `);
 }
 
@@ -567,4 +569,54 @@ test('song trim persists for stories and posts with validation/clamping', async 
   assert.ok(listed);
   assert.equal(listed.song_start, 0);
   assert.equal(listed.song_end, 600);
+});
+
+test('expired stories are cleaned up from the database', async () => {
+  const heidi = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Heidi', password: 'heidipass99' }),
+  });
+  assert.equal(heidi.status, 201);
+  const token = heidi.data.token;
+
+  const created = await apiJson('/api/stories', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      text: 'Soon expired status',
+      image_data: 'data:image/jpeg;base64,/9j/2Q==',
+    }),
+  });
+  assert.equal(created.status, 201);
+  const storyId = created.data.id;
+  assert.ok(storyId);
+
+  // Give it a view row so cleanup must remove story_views too.
+  const viewed = await apiJson(`/api/stories/${storyId}/view`, token, { method: 'POST' });
+  assert.equal(viewed.status, 200);
+
+  // Manually expire it; row (with photo data) is still in the DB for now.
+  await db.prepare('UPDATE stories SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, storyId);
+  assert.ok(await db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId));
+
+  const stories = await apiJson('/api/stories', token);
+  assert.equal(stories.status, 200);
+  const allItems = stories.data.stories.flatMap((bucket) => bucket.items);
+  assert.ok(!allItems.some((item) => item.id === storyId));
+
+  // Cleanup actually deleted the expired story and its views from the DB.
+  assert.equal(await db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId), undefined);
+  const views = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM story_views WHERE story_id = ?')
+    .get(storyId);
+  assert.equal(Number(views.cnt), 0);
+
+  // A fresh story is not removed by cleanup.
+  const fresh = await apiJson('/api/stories', token, {
+    method: 'POST',
+    body: JSON.stringify({ text: 'Fresh status stays' }),
+  });
+  assert.equal(fresh.status, 201);
+  const after = await apiJson('/api/stories', token);
+  const freshItems = after.data.stories.flatMap((bucket) => bucket.items);
+  assert.ok(freshItems.some((item) => item.id === fresh.data.id));
 });
