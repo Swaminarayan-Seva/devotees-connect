@@ -1,0 +1,892 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Devotees Connect — Jay Swaminarayan</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <canvas id="bg-canvas" class="bg-canvas" aria-hidden="true"></canvas>
+    <!-- AUTH VIEW -->
+    <div id="auth-view" class="auth-shell">
+      <div class="auth-ambient" aria-hidden="true">
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+      </div>
+
+      <div class="auth-layout">
+        <!-- LEFT HERO PANEL -->
+        <section class="auth-hero" aria-label="About Devotees Connect">
+          <div class="hero-top">
+            <span class="hero-badge">
+              <span class="badge-dot"></span>
+              Jay Swaminarayan • One Devotees Circle
+            </span>
+          </div>
+
+          <div class="hero-content">
+            <h2>Stay united in devotion, conversation, and friendship.</h2>
+            <p>
+              A private social & messaging platform for devotees and friends —
+              combining real-time WhatsApp-style chats with Instagram-style Stories, Feeds, and Profiles.
+            </p>
+          </div>
+
+          <div class="hero-features">
+            <div class="feature-card">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg>
+              </div>
+              <div>
+                <strong>Username & Password Only</strong>
+                <span>Join in seconds with no email or phone verification.</span>
+              </div>
+            </div>
+
+            <div class="feature-card">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="10" />
+                  <polygon points="10 8 16 12 10 16 10 8" />
+                </svg>
+              </div>
+              <div>
+                <strong>24h Stories & Community Feed</strong>
+                <span>Share moments, photos, likes, comments & bookmarks.</span>
+              </div>
+            </div>
+
+            <div class="feature-card">
+              <div class="feature-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path
+                    d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                  />
+                </svg>
+              </div>
+              <div>
+                <strong>Real-Time DMs & Group Circles</strong>
+                <span>Emoji reactions, photo sharing, replies & read receipts.</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT AUTH CARD -->
+        <main class="auth-card" aria-label="Authentication">
+          <div class="auth-brand">
+            <div class="brand-logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M7.5 4.5v8.5a4.5 4.5 0 0 0 9 0V4.5" fill="none" stroke="#fde047" stroke-width="2.6" stroke-linecap="round" />
+                <circle cx="12" cy="11.5" r="2.6" fill="#ef4444" />
+              </svg>
+            </div>
+            <div>
+              <h1>Devotees Connect</h1>
+              <p class="auth-greeting">Jay Swaminarayan • Sign in to continue</p>
+            </div>
+            <button
+              id="auth-theme-toggle"
+              class="icon-btn"
+              type="button"
+              title="Toggle dark mode"
+              aria-label="Toggle dark mode"
+            >
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="auth-tabs" role="tablist">
+            <button
+              id="tab-login"
+              class="auth-tab active"
+              type="button"
+              role="tab"
+              aria-selected="true"
+            >
+              Sign In
+            </button>
+            <button
+              id="tab-register"
+              class="auth-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+            >
+              Create Account
+            </button>
+          </div>
+
+          <form id="auth-form" class="auth-form" novalidate>
+            <div class="field">
+              <label for="auth-username">Username</label>
+              <div class="input-icon-wrap">
+                <svg class="input-lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                  <circle cx="12" cy="7" r="4" />
+                </svg>
+                <input
+                  id="auth-username"
+                  name="username"
+                  type="text"
+                  autocomplete="username"
+                  placeholder="Enter your name or username"
+                  maxlength="24"
+                  required
+                />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="auth-password">Password</label>
+              <div class="password-wrap input-icon-wrap">
+                <svg class="input-lead-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <input
+                  id="auth-password"
+                  name="password"
+                  type="password"
+                  autocomplete="current-password"
+                  placeholder="Enter your password"
+                  maxlength="128"
+                  required
+                />
+                <button
+                  id="toggle-password"
+                  class="password-eye"
+                  type="button"
+                  aria-label="Show password"
+                  title="Show password"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="auth-error" class="auth-error hidden" role="alert"></div>
+
+            <button id="auth-submit" class="btn-primary btn-lg" type="submit">
+              Sign In
+            </button>
+
+            <p class="auth-note">
+              No email or phone verification required — just your username and password.
+            </p>
+          </form>
+        </main>
+      </div>
+    </div>
+
+    <!-- APP VIEW -->
+    <div id="app-view" class="app-shell hidden">
+      <div class="app-frame">
+        <!-- NAVIGATION RAIL -->
+        <nav class="nav-rail" aria-label="Main navigation">
+          <div class="nav-rail-top">
+            <button
+              id="nav-chats"
+              class="rail-btn active"
+              type="button"
+              title="Chats"
+              aria-label="Chats"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path
+                  d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                />
+              </svg>
+              <span class="rail-label">Chats</span>
+            </button>
+
+            <button
+              id="nav-status"
+              class="rail-btn"
+              type="button"
+              title="Status (24h Stories)"
+              aria-label="Status"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9" stroke-dasharray="14 5" />
+                <circle cx="12" cy="12" r="4" />
+              </svg>
+              <span class="rail-label">Status</span>
+            </button>
+
+            <button
+              id="nav-feed"
+              class="rail-btn"
+              type="button"
+              title="Moments Feed"
+              aria-label="Moments Feed"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="4" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+              <span class="rail-label">Feed</span>
+            </button>
+
+            <button
+              id="nav-explore"
+              class="rail-btn"
+              type="button"
+              title="Devotees Directory"
+              aria-label="Devotees Directory"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10" />
+                <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+              </svg>
+              <span class="rail-label">Explore</span>
+            </button>
+          </div>
+
+          <div class="nav-rail-bottom">
+            <button
+              id="nav-settings"
+              class="rail-btn"
+              type="button"
+              title="Profile Settings (DP & Bio)"
+              aria-label="Profile Settings"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </button>
+            <button
+              id="app-theme-toggle"
+              class="rail-btn"
+              type="button"
+              title="Toggle dark mode"
+              aria-label="Toggle dark mode"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            </button>
+            <button
+              id="logout-btn"
+              class="rail-btn"
+              type="button"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          </div>
+        </nav>
+
+        <!-- CHATS WORKSPACE (SIDEBAR + CHAT PANE) -->
+        <div id="chats-workspace" class="workspace-split">
+          <!-- LEFT SIDEBAR -->
+          <aside id="sidebar" class="sidebar">
+            <header class="sidebar-header">
+              <button id="profile-btn" class="me-pill" type="button" title="Edit your status">
+                <div id="me-avatar" class="avatar"></div>
+                <div class="me-meta">
+                  <span id="me-username" class="me-name"></span>
+                  <span id="me-bio" class="me-bio"></span>
+                </div>
+              </button>
+              <div class="header-actions">
+                <button
+                  id="new-story-btn-mini"
+                  class="icon-btn"
+                  type="button"
+                  title="Add 24h Story"
+                  aria-label="Add 24h Story"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="12" y1="8" x2="12" y2="16" />
+                    <line x1="8" y1="12" x2="16" y2="12" />
+                  </svg>
+                </button>
+                <button
+                  id="new-group-btn"
+                  class="icon-btn"
+                  type="button"
+                  title="Create group chat"
+                  aria-label="Create group chat"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </button>
+              </div>
+            </header>
+
+            <!-- COMPACT STORIES STRIP -->
+            <div id="sidebar-stories" class="stories-strip"></div>
+
+            <div class="search-bar">
+              <div class="search-input-wrap">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+                <input
+                  id="search-input"
+                  type="search"
+                  placeholder="Search devotees or groups..."
+                  autocomplete="off"
+                />
+              </div>
+              <div class="filter-pills">
+                <button class="pill active" data-filter="all" type="button">All</button>
+                <button class="pill" data-filter="unread" type="button">Unread</button>
+                <button class="pill" data-filter="groups" type="button">Groups</button>
+              </div>
+            </div>
+
+            <div id="chat-list" class="chat-list" role="list"></div>
+          </aside>
+
+          <!-- RIGHT CHAT PANE -->
+          <section id="chat-pane" class="chat-pane">
+            <!-- EMPTY STATE -->
+            <div id="empty-state" class="empty-state">
+              <div class="empty-card">
+                <div class="empty-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                    <path
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+                    />
+                  </svg>
+                </div>
+                <span class="empty-kicker">Jay Swaminarayan</span>
+                <h2>Devotees Connect</h2>
+                <p>
+                  Select a devotee or group from the left to chat in real time, react with emojis,
+                  or switch to the <strong>Feed</strong> tab to share Stories and Moments.
+                </p>
+                <div class="empty-badges">
+                  <span>24h Stories</span>
+                  <span>Moments Feed</span>
+                  <span>Photo Sharing</span>
+                  <span>Reactions</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- ACTIVE CHAT -->
+            <div id="active-chat" class="active-chat hidden">
+              <header class="chat-header">
+                <div class="chat-header-left">
+                  <button
+                    id="back-btn"
+                    class="icon-btn mobile-only"
+                    type="button"
+                    aria-label="Back to chats"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <line x1="19" y1="12" x2="5" y2="12" />
+                      <polyline points="12 19 5 12 12 5" />
+                    </svg>
+                  </button>
+                  <button id="active-profile-trigger" class="chat-header-profile-btn" type="button">
+                    <div id="active-avatar" class="avatar"></div>
+                    <div class="chat-title-wrap">
+                      <h2 id="active-title"></h2>
+                      <p id="active-subtitle" class="chat-subtitle"></p>
+                    </div>
+                  </button>
+                </div>
+                <button
+                  id="delete-chat-btn"
+                  class="icon-btn"
+                  type="button"
+                  title="Delete chat"
+                  aria-label="Delete chat"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    <path d="M10 11v6" />
+                    <path d="M14 11v6" />
+                    <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                  </svg>
+                </button>
+              </header>
+
+              <div id="messages-scroll" class="messages-scroll">
+                <div id="messages-list" class="messages-list"></div>
+              </div>
+
+              <!-- CHAT PHOTO PREVIEW -->
+              <div id="chat-image-bar" class="chat-image-bar hidden">
+                <img id="chat-image-preview" alt="Selected photo" />
+                <button id="chat-image-cancel" class="icon-btn" type="button" aria-label="Remove photo">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+
+              <!-- REPLY BAR -->
+              <div id="reply-bar" class="reply-bar hidden">
+                <div class="reply-bar-accent"></div>
+                <div class="reply-bar-body">
+                  <span id="reply-bar-author" class="reply-bar-author"></span>
+                  <span id="reply-bar-text" class="reply-bar-text"></span>
+                </div>
+                <button id="reply-cancel" class="icon-btn" type="button" aria-label="Cancel reply">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+
+              <!-- EMOJI POPOVER -->
+              <div id="emoji-popover" class="emoji-popover hidden" role="dialog" aria-label="Emoji picker"></div>
+
+              <!-- COMPOSER -->
+              <form id="composer-form" class="composer">
+                <button
+                  id="emoji-btn"
+                  class="icon-btn"
+                  type="button"
+                  title="Insert emoji"
+                  aria-label="Insert emoji"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+                    <line x1="9" y1="9" x2="9.01" y2="9" />
+                    <line x1="15" y1="9" x2="15.01" y2="9" />
+                  </svg>
+                </button>
+                <label class="icon-btn" title="Send photo" aria-label="Send photo">
+                  <input id="chat-photo-input" type="file" accept="image/*" hidden />
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <polyline points="21 15 16 10 5 21" />
+                  </svg>
+                </label>
+                <textarea
+                  id="message-input"
+                  rows="1"
+                  placeholder="Type a message..."
+                  maxlength="4000"
+                ></textarea>
+                <button id="send-btn" class="send-btn" type="submit" aria-label="Send message" title="Send (Jay Swaminarayan)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7.5 4.5v8.5a4.5 4.5 0 0 0 9 0V4.5" fill="none" stroke="#fde047" stroke-width="2.6" stroke-linecap="round" />
+                    <circle cx="12" cy="11.5" r="2.6" fill="#ef4444" />
+                  </svg>
+                </button>
+              </form>
+            </div>
+          </section>
+        </div>
+
+        <!-- WHATSAPP-STYLE STATUS WORKSPACE -->
+        <div id="status-workspace" class="workspace-split hidden">
+          <aside class="sidebar">
+            <header class="sidebar-header">
+              <h2 style="margin:0;font-size:1.1rem;">Status</h2>
+              <button id="status-add-btn" class="btn-primary btn-sm" type="button">+ Add Status</button>
+            </header>
+            <div id="status-list" class="chat-list"></div>
+          </aside>
+          <section class="chat-pane">
+            <div class="empty-state">
+              <div class="empty-card">
+                <div class="empty-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <circle cx="12" cy="12" r="9" stroke-dasharray="14 5" />
+                    <circle cx="12" cy="12" r="3.5" />
+                  </svg>
+                </div>
+                <span class="empty-kicker">24-Hour Updates</span>
+                <h2>Devotees Status</h2>
+                <p>
+                  Share photos, devotional quotes, and music that disappear after 24 hours.
+                  Click any status on the left to view, react, or reply.
+                </p>
+                <div class="modal-actions" style="justify-content:center">
+                  <button id="status-add-hero-btn" class="btn-primary" type="button">+ Post New Status</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- FEED WORKSPACE (INSTAGRAM-STYLE STORIES + POSTS) -->
+        <section id="feed-workspace" class="feed-workspace hidden">
+          <div class="feed-container">
+            <header class="feed-header">
+              <div>
+                <h2>Moments Feed</h2>
+                <p>Jay Swaminarayan • Share photos, thoughts & daily satsang</p>
+              </div>
+              <div class="feed-filter-tabs">
+                <button id="feed-tab-all" class="pill active" type="button">All Posts</button>
+                <button id="feed-tab-saved" class="pill" type="button">Saved</button>
+              </div>
+            </header>
+
+            <!-- STORIES BAR -->
+            <div id="feed-stories" class="stories-strip stories-strip-lg"></div>
+
+            <!-- CREATE POST BOX -->
+            <form id="post-form" class="create-post-card">
+              <div class="create-post-top">
+                <div id="post-me-avatar" class="avatar"></div>
+                <textarea
+                  id="post-caption-input"
+                  rows="2"
+                  placeholder="Share a devotional thought, update, or moment..."
+                  maxlength="1000"
+                ></textarea>
+              </div>
+              <div id="post-image-preview-wrap" class="post-image-preview-wrap hidden">
+                <img id="post-image-preview" alt="Post preview" />
+                <button id="post-image-remove" class="icon-btn" type="button" aria-label="Remove image">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              </div>
+              <div id="post-filter-strip" class="filter-strip hidden"></div>
+              <div class="song-select-row">
+                <span class="song-select-icon">🎵</span>
+                <span id="post-song-label" class="song-chosen-label">No song selected</span>
+                <button id="post-song-clear-btn" class="icon-btn hidden" type="button" title="Remove song">✕</button>
+                <button id="post-song-open-btn" class="btn-secondary btn-sm" type="button">Search Songs</button>
+              </div>
+              <div class="create-post-actions">
+                <label class="btn-secondary btn-sm">
+                  <input id="post-photo-input" type="file" accept="image/*" hidden />
+                  📷 Add Photo
+                </label>
+                <button class="btn-primary btn-sm" type="submit">Share Post</button>
+              </div>
+            </form>
+
+            <!-- POSTS STREAM -->
+            <div id="posts-list" class="posts-list"></div>
+          </div>
+        </section>
+
+        <!-- EXPLORE DEVOTEES WORKSPACE -->
+        <section id="explore-workspace" class="explore-workspace hidden">
+          <div class="explore-container">
+            <header class="feed-header">
+              <div>
+                <h2>Devotees Directory</h2>
+                <p>Follow devotees, view profiles, and start conversations</p>
+              </div>
+            </header>
+            <div id="explore-grid" class="explore-grid"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- STORY VIEWER MODAL -->
+    <div id="story-viewer-modal" class="story-viewer-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="story-viewer-card">
+        <div id="story-progress-bars" class="story-progress-bars"></div>
+        <div class="story-viewer-header">
+          <div class="story-viewer-user">
+            <div id="story-viewer-avatar" class="avatar"></div>
+            <div>
+              <strong id="story-viewer-name"></strong>
+              <span id="story-viewer-time"></span>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button id="story-viewer-delete" class="icon-btn hidden" type="button" title="Delete story" aria-label="Delete story">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+              </svg>
+            </button>
+            <button id="story-viewer-mute" class="icon-btn hidden" type="button" aria-label="Toggle music">
+              🔊
+            </button>
+            <button id="story-viewer-close" class="icon-btn" type="button" aria-label="Close story">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="story-viewer-music" class="story-music-pill hidden"></div>
+        <div id="story-viewer-stage" class="story-viewer-stage">
+          <img id="story-viewer-img" class="hidden" alt="Story" />
+          <p id="story-viewer-text"></p>
+          <button id="story-prev" class="story-nav story-nav-prev" type="button" aria-label="Previous"></button>
+          <button id="story-next" class="story-nav story-nav-next" type="button" aria-label="Next"></button>
+        </div>
+        <div id="story-viewer-footer" class="story-viewer-footer"></div>
+        <div id="story-reply-dock" class="story-reply-dock hidden">
+          <form id="story-reply-form" class="story-reply-form">
+            <input id="story-reply-input" type="text" placeholder="Send message..." maxlength="300" />
+            <button type="submit" class="btn-primary btn-sm">Send</button>
+          </form>
+          <div class="story-quick-reacts">
+            <button type="button" class="story-react-btn" data-emoji="❤️">❤️</button>
+            <button type="button" class="story-react-btn" data-emoji="🙏">🙏</button>
+            <button type="button" class="story-react-btn" data-emoji="🔥">🔥</button>
+            <button type="button" class="story-react-btn" data-emoji="👏">👏</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- WHATSAPP-STYLE STATUS COMPOSER MODAL -->
+    <div id="story-create-modal" class="wa-status-backdrop hidden" role="dialog" aria-modal="true">
+      <form id="story-create-form" class="wa-status-composer">
+        <div id="story-preview-box" class="wa-status-canvas">
+          <img id="story-photo-preview" class="hidden" alt="Status preview" />
+
+          <!-- Floating Top Toolbar -->
+          <div class="wa-status-topbar">
+            <button id="story-create-close" class="wa-tool-btn" type="button" aria-label="Close">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+
+            <button id="story-song-open-btn" class="wa-music-chip" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+              <span id="story-song-label">Add Music</span>
+            </button>
+            <button id="story-song-clear-btn" class="wa-tool-btn hidden" type="button" title="Remove song" aria-label="Remove song">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+
+            <div class="wa-status-tools">
+              <button id="story-cycle-bg" class="wa-tool-btn" type="button" title="Change background color" aria-label="Change background color">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+                  <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+                  <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+                  <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+                  <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+                </svg>
+              </button>
+              <label class="wa-tool-btn" title="Add photo" aria-label="Add photo">
+                <input id="story-photo-input" type="file" accept="image/*" hidden />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="18" height="18" rx="3" />
+                  <circle cx="8.5" cy="8.5" r="1.5" />
+                  <polyline points="21 15 16 10 5 21" />
+                </svg>
+              </label>
+            </div>
+          </div>
+
+          <!-- Center Borderless WhatsApp-style Text Area -->
+          <div class="wa-status-center">
+            <textarea
+              id="story-text-input"
+              rows="4"
+              placeholder="Type a status..."
+              maxlength="280"
+            ></textarea>
+          </div>
+
+          <!-- Bottom Bar: Filters (if photo) + Send Button -->
+          <div class="wa-status-bottom">
+            <div id="story-filter-strip" class="wa-filter-strip hidden"></div>
+            <div class="wa-status-send-row">
+              <div class="story-bg-picker" id="story-bg-picker"></div>
+              <button class="wa-send-status-btn" type="submit" title="Post Status" aria-label="Post Status">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7.5 4.5v8.5a4.5 4.5 0 0 0 9 0V4.5" fill="none" stroke="#fde047" stroke-width="2.6" stroke-linecap="round" />
+                  <circle cx="12" cy="11.5" r="2.6" fill="#ef4444" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <!-- DEVOTEE PROFILE MODAL -->
+    <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>Devotee Profile</h3>
+          <button id="profile-modal-close" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div id="profile-modal-body" class="modal-body profile-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- NEW GROUP MODAL -->
+    <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Create Group Chat</h3>
+          <button id="group-modal-close" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <form id="group-form" class="modal-body">
+          <div class="field">
+            <label for="group-name-input">Group Name</label>
+            <input
+              id="group-name-input"
+              type="text"
+              placeholder="e.g. Satsang Mandal"
+              maxlength="40"
+              required
+            />
+          </div>
+          <div class="field">
+            <label>Select Devotees</label>
+            <div id="group-friends-list" class="group-friends-list"></div>
+          </div>
+          <div id="group-error" class="auth-error hidden"></div>
+          <div class="modal-actions">
+            <button id="group-cancel" class="btn-secondary" type="button">Cancel</button>
+            <button class="btn-primary" type="submit">Create Group</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- PROFILE SETTINGS MODAL (DP & BIO) -->
+    <div id="bio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Profile Settings</h3>
+          <button id="bio-modal-close" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <form id="bio-form" class="modal-body">
+          <div class="dp-settings-row">
+            <div id="dp-settings-preview" class="avatar dp-preview-lg"></div>
+            <div class="dp-settings-actions">
+              <label class="btn-primary btn-sm" style="cursor:pointer;display:inline-block;">
+                <input id="dp-photo-input" type="file" accept="image/*" hidden />
+                Upload DP Photo
+              </label>
+              <button id="dp-remove-btn" class="btn-secondary btn-sm" type="button">Remove DP</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bio-input">About / Devotional Status</label>
+            <input
+              id="bio-input"
+              type="text"
+              placeholder="Jay Swaminarayan! Happy to connect."
+              maxlength="120"
+            />
+          </div>
+          <div class="field">
+            <label>App Theme</label>
+            <div class="theme-palette-grid" id="theme-palette-grid">
+              <button type="button" class="palette-chip active" data-palette="aurora">Midnight Aurora</button>
+              <button type="button" class="palette-chip" data-palette="sunset">Insta Sunset</button>
+              <button type="button" class="palette-chip" data-palette="emerald">WhatsApp Pro</button>
+              <button type="button" class="palette-chip" data-palette="saffron">Sacred Gold</button>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button id="bio-cancel" class="btn-secondary" type="button">Cancel</button>
+            <button class="btn-primary" type="submit">Save Profile</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MUSIC PICKER MODAL (ALL SONGS IN THE WORLD) -->
+    <div id="music-picker-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" style="z-index: 90;">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h3>🎵 Search Music & Bhajans</h3>
+          <button id="music-picker-close" class="icon-btn" type="button" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <form id="music-search-form" class="music-search-form">
+            <input
+              id="music-search-input"
+              type="search"
+              placeholder="Search any song, artist, bhajan, or movie..."
+              autocomplete="off"
+            />
+            <button class="btn-primary btn-sm" type="submit">Search</button>
+          </form>
+          <div class="filter-pills" id="music-quick-tags">
+            <button type="button" class="pill active" data-q="swaminarayan bhajan">Swaminarayan</button>
+            <button type="button" class="pill" data-q="arijit singh">Arijit Singh</button>
+            <button type="button" class="pill" data-q="bollywood hits">Bollywood</button>
+            <button type="button" class="pill" data-q="english pop hits">English Pop</button>
+            <button type="button" class="pill" data-q="lofi chill beats">Lo-Fi</button>
+          </div>
+          <div id="music-results-list" class="music-results-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <canvas id="cursor-canvas" class="cursor-canvas" aria-hidden="true"></canvas>
+    <div id="cursor-glow" class="cursor-glow" aria-hidden="true"></div>
+    <div id="cursor-dot" class="cursor-dot" aria-hidden="true"></div>
+    <script src="/music.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>
