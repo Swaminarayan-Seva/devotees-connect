@@ -50,7 +50,7 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '6mb' }));
 app.get('/healthz', async (req, res) =>
-  res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local' })
+  res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local', admin_configured: Boolean(String(process.env.ADMIN_USERNAME || '').trim()) })
 );
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -298,9 +298,10 @@ app.post('/api/register', registerLimiter, async (req, res) => {
     bio: 'Jay Swaminarayan! Happy to connect.',
     last_seen: now,
     created_at: now,
+    is_admin: isAdminUsername(uCheck.username),
   };
 
-  broadcastAll({ type: 'user:joined', user }, userId);
+  broadcastAll({ type: 'user:joined', user: { ...user, is_admin: undefined } }, userId);
   res.status(201).json({ token, user });
 });
 
@@ -338,6 +339,7 @@ app.post('/api/login', loginLimiter, async (req, res) => {
     bio: row.bio,
     last_seen: now,
     created_at: row.created_at,
+    is_admin: isAdminUsername(row.username),
   };
 
   res.json({ token, user });
@@ -349,7 +351,7 @@ app.post('/api/logout', requireAuth, async (req, res) => {
 });
 
 app.get('/api/me', requireAuth, async (req, res) => {
-  res.json({ user: req.user });
+  res.json({ user: { ...req.user, is_admin: isAdminUsername(req.user.username) } });
 });
 
 app.patch('/api/me', requireAuth, async (req, res) => {
@@ -366,8 +368,8 @@ app.patch('/api/me', requireAuth, async (req, res) => {
     avatarData,
     req.user.id
   );
-  const updated = { ...req.user, bio, avatar_data: avatarData };
-  broadcastAll({ type: 'user:updated', user: updated }, req.user.id);
+  const updated = { ...req.user, bio, avatar_data: avatarData, is_admin: isAdminUsername(req.user.username) };
+  broadcastAll({ type: 'user:updated', user: { ...updated, is_admin: undefined } }, req.user.id);
   res.json({ user: updated });
 });
 
@@ -1231,16 +1233,41 @@ app.post('/api/reports', requireAuth, async (req, res) => {
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 
+// Admin is whoever's username matches the ADMIN_USERNAME environment
+// variable on Render (case-insensitive, surrounding spaces ignored).
+function isAdminUsername(username) {
+  const adminUsername = String(process.env.ADMIN_USERNAME || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return Boolean(adminUsername) && String(username || '').trim().replace(/\s+/g, ' ').toLowerCase() === adminUsername;
+}
+
 function requireAdmin(req, res, next) {
-  const adminUsername = process.env.ADMIN_USERNAME;
-  if (
-    !adminUsername ||
-    req.user.username.toLowerCase() !== String(adminUsername).trim().toLowerCase()
-  ) {
+  if (!isAdminUsername(req.user.username)) {
     return res.status(403).json({ error: 'Admin access required.' });
   }
   return next();
 }
+
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+  const rows = await db
+    .prepare(
+      `SELECT u.id, u.username, u.created_at, u.last_seen,
+              (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id) AS message_count,
+              (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count
+       FROM users u
+       ORDER BY u.id ASC`
+    )
+    .all();
+  const users = rows.map((u) => ({
+    id: u.id,
+    username: u.username,
+    created_at: u.created_at,
+    last_seen: u.last_seen,
+    message_count: Number(u.message_count) || 0,
+    post_count: Number(u.post_count) || 0,
+    is_admin: isAdminUsername(u.username),
+  }));
+  res.json({ users });
+});
 
 app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
   const reports = await db
@@ -1262,9 +1289,93 @@ app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =
   if (targetId === req.user.id) {
     return res.status(400).json({ error: 'You cannot delete your own account.' });
   }
-  const target = await db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  const target = await db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId);
   if (!target) return res.status(404).json({ error: 'User not found.' });
-  await db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  if (isAdminUsername(target.username)) {
+    return res.status(400).json({ error: 'The admin account cannot be deleted.' });
+  }
+  // Delete dependent rows explicitly in a safe order. Foreign-key cascades
+  // are declared in the schema, but enforcement depends on the database
+  // connection (Turso/libSQL), so do not rely on cascade alone.
+  const del = (sql) => db.prepare(sql).run(targetId);
+  await db
+    .prepare(
+      `DELETE FROM message_reactions
+       WHERE user_id = ? OR message_id IN (SELECT id FROM messages WHERE sender_id = ? OR receiver_id = ?)`
+    )
+    .run(targetId, targetId, targetId);
+  await db
+    .prepare(
+      `DELETE FROM reports
+       WHERE reporter_id = ?
+          OR (target_type = 'user' AND target_id = ?)
+          OR (target_type = 'post' AND target_id IN (SELECT id FROM posts WHERE user_id = ?))
+          OR (target_type = 'message' AND target_id IN (SELECT id FROM messages WHERE sender_id = ?))`
+    )
+    .run(targetId, targetId, targetId, targetId);
+  await db
+    .prepare('DELETE FROM post_likes WHERE user_id = ? OR post_id IN (SELECT id FROM posts WHERE user_id = ?)')
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM post_bookmarks WHERE user_id = ? OR post_id IN (SELECT id FROM posts WHERE user_id = ?)')
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM post_comments WHERE user_id = ? OR post_id IN (SELECT id FROM posts WHERE user_id = ?)')
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM story_views WHERE user_id = ? OR story_id IN (SELECT id FROM stories WHERE user_id = ?)')
+    .run(targetId, targetId);
+  await del('DELETE FROM stories WHERE user_id = ?');
+  await del('DELETE FROM posts WHERE user_id = ?');
+  await db
+    .prepare(
+      `UPDATE messages SET reply_to_id = NULL
+       WHERE reply_to_id IN (SELECT id FROM messages WHERE sender_id = ? OR receiver_id = ?)`
+    )
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM messages WHERE sender_id = ? OR receiver_id = ?')
+    .run(targetId, targetId);
+  // Groups the user created: hand ownership to the earliest remaining
+  // member so the group survives; delete groups left with nobody in them.
+  const createdGroups = await db
+    .prepare('SELECT id FROM groups WHERE created_by = ?')
+    .all(targetId);
+  for (const g of createdGroups) {
+    const nextOwner = await db
+      .prepare(
+        'SELECT user_id FROM group_members WHERE group_id = ? AND user_id != ? ORDER BY joined_at ASC LIMIT 1'
+      )
+      .get(g.id, targetId);
+    if (nextOwner) {
+      await db.prepare('UPDATE groups SET created_by = ? WHERE id = ?').run(nextOwner.user_id, g.id);
+    } else {
+      await db.prepare('DELETE FROM messages WHERE group_id = ?').run(g.id);
+      await db.prepare('DELETE FROM group_members WHERE group_id = ?').run(g.id);
+      await db.prepare('DELETE FROM groups WHERE id = ?').run(g.id);
+    }
+  }
+  await del('DELETE FROM group_members WHERE user_id = ?');
+  await db
+    .prepare('DELETE FROM follows WHERE follower_id = ? OR following_id = ?')
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM blocks WHERE blocker_id = ? OR blocked_id = ?')
+    .run(targetId, targetId);
+  await db
+    .prepare('DELETE FROM dm_clears WHERE user_id = ? OR other_id = ?')
+    .run(targetId, targetId);
+  await del('DELETE FROM sessions WHERE user_id = ?');
+  await del('DELETE FROM users WHERE id = ?');
+  // Kick any live sockets of the deleted user and tell everyone else.
+  const sockets = onlineSockets.get(targetId);
+  if (sockets) {
+    for (const ws of sockets) {
+      try { ws.close(4003, 'Account deleted'); } catch { /* already closed */ }
+    }
+    onlineSockets.delete(targetId);
+  }
+  broadcastAll({ type: 'user:deleted', userId: targetId }, req.user.id);
   res.json({ ok: true });
 });
 

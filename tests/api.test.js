@@ -10,7 +10,7 @@ let wsUrl = '';
 async function cleanTestUsers() {
   await db.exec(`
     DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle');
-    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve');
+    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank');
   `);
 }
 
@@ -400,11 +400,59 @@ test('must-fix audit fixes (except photo payloads)', async () => {
   });
   assert.equal(report.status, 201);
   assert.equal((await apiJson('/api/admin/reports', carol.data.token)).status, 403);
-  process.env.ADMIN_USERNAME = 'Alice';
+  assert.equal((await apiJson('/api/admin/users', carol.data.token)).status, 403);
+  // Frank has real content (DM + post) so admin delete must clean it up.
+  const frank = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Frank', password: 'frankpassword1' }),
+  });
+  assert.equal(frank.status, 201);
+  assert.equal(frank.data.user.is_admin, false);
+  const frankDm = await apiJson(`/api/messages/dm/${alice.user.id}`, frank.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ content: 'frank says jai', replyToId: null }),
+  });
+  assert.equal(frankDm.status, 201);
+  const frankPost = await apiJson('/api/posts', frank.data.token, {
+    method: 'POST',
+    body: JSON.stringify({ caption: 'frank post' }),
+  });
+  assert.equal(frankPost.status, 201);
+  // Case/space-insensitive ADMIN_USERNAME match.
+  process.env.ADMIN_USERNAME = '  aLiCe ';
   try {
+    const meAlice = await apiJson('/api/me', alice.token);
+    assert.equal(meAlice.data.user.is_admin, true);
+    const meCarol = await apiJson('/api/me', carol.data.token);
+    assert.equal(meCarol.data.user.is_admin, false);
     const adminReports = await apiJson('/api/admin/reports', alice.token);
     assert.equal(adminReports.status, 200);
     assert.ok(adminReports.data.reports.some((r) => r.reason === 'test report'));
+    const adminUsers = await apiJson('/api/admin/users', alice.token);
+    assert.equal(adminUsers.status, 200);
+    const frankRow = adminUsers.data.users.find((u) => u.username === 'Frank');
+    assert.ok(frankRow);
+    assert.equal(frankRow.is_admin, false);
+    assert.ok(frankRow.message_count >= 1);
+    assert.ok(frankRow.post_count >= 1);
+    assert.ok(!('password_hash' in frankRow) && !('avatar_data' in frankRow));
+    assert.equal(adminUsers.data.users.find((u) => u.username === 'Alice').is_admin, true);
+    // Self-delete rejected.
+    const selfDel = await apiJson(`/api/admin/users/${alice.user.id}`, alice.token, { method: 'DELETE' });
+    assert.equal(selfDel.status, 400);
+    // Delete Frank (has messages + post): succeeds, content cleaned, login dead.
+    const delFrank = await apiJson(`/api/admin/users/${frankRow.id}`, alice.token, { method: 'DELETE' });
+    assert.equal(delFrank.status, 200);
+    assert.equal((await apiJson('/api/me', frank.data.token)).status, 401);
+    assert.equal(await db.prepare("SELECT id FROM users WHERE username = 'Frank'").get(), undefined);
+    const frankMsgs = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE sender_id = ? OR receiver_id = ?')
+      .get(frankRow.id, frankRow.id);
+    assert.equal(Number(frankMsgs.cnt), 0);
+    const frankPosts = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE user_id = ?')
+      .get(frankRow.id);
+    assert.equal(Number(frankPosts.cnt), 0);
     const eveRow = await db.prepare("SELECT id FROM users WHERE username = 'Eve'").get();
     const del = await apiJson(`/api/admin/users/${eveRow.id}`, alice.token, { method: 'DELETE' });
     assert.equal(del.status, 200);
