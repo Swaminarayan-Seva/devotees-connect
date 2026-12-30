@@ -66,10 +66,10 @@ function validatePassword(raw) {
   return { ok: true, password: raw };
 }
 
-async function createSession(db, userId) {
+function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
-  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(
+  db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(
     token,
     userId,
     now
@@ -77,9 +77,9 @@ async function createSession(db, userId) {
   return token;
 }
 
-async function getUserByToken(db, token) {
+function getUserByToken(db, token) {
   if (!token || typeof token !== 'string') return null;
-  const row = await db
+  const row = db
     .prepare(
       `SELECT u.id, u.username, u.avatar_color, u.avatar_data, u.bio, u.last_seen, u.created_at
        FROM sessions s
@@ -90,9 +90,9 @@ async function getUserByToken(db, token) {
   return row || null;
 }
 
-async function deleteSession(db, token) {
+function deleteSession(db, token) {
   if (!token) return;
-  await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
 }
 
 module.exports = {

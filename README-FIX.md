@@ -47,29 +47,3 @@ Permanent options:
 2. Move the database to an external hosted database (bigger code change).
 
 Until then, after each redeploy users may need to create accounts again.
-
-## Free permanent accounts with Turso (added 30 Dec 2026)
-The code now uses Turso (free, SQLite-compatible) when these Render
-environment variables are set; otherwise it falls back to the local file.
-
-1. Create a free account at turso.tech (no card on the Free plan:
-   100 databases, 5 GB storage, 500M rows read / 10M rows written per month).
-2. Create a database, for example `devotees-connect`.
-3. Copy its database URL (`libsql://...turso.io`) and create a full-access
-   auth token for that database.
-4. In Render Dashboard -> devotees-connect -> Environment, add:
-   - `TURSO_DATABASE_URL` = the libsql:// URL
-   - `TURSO_AUTH_TOKEN` = the token (keep it secret; never commit it to GitHub
-     or send it in chat)
-5. Deploy the updated code (package.json, package-lock.json, src/, tests/,
-   render.yaml). Tables are created automatically on first start.
-6. Verify: open `/healthz` on the site. It must show
-   `{"ok":true,"database":"turso"}`. If it shows `"local"`, the environment
-   variables are not set on Render yet.
-7. Create accounts again once. After that, accounts and messages survive
-   Render restarts, redeploys and spin-downs.
-
-Caveat: Turso free databases are archived after 10 days of inactivity.
-Data is not deleted, but the database may need unarchiving in Turso if the
-site is unused for 10+ days. Crossing free-plan limits blocks the database
-until the next month instead of charging money.

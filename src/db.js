@@ -1,60 +1,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { createClient } = require('@libsql/client');
+const { DatabaseSync } = require('node:sqlite');
 
-// Permanent free storage: set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN in Render
-// environment variables and accounts/messages live in Turso (free plan),
-// surviving Render restarts, redeploys and spin-downs.
-// Without those variables it falls back to a local SQLite file, which is
-// fine for local development but ephemeral on Render's free plan.
-// DATA_DIR / DB_PATH can still point the local file at a persistent disk.
+// On Render, set DATA_DIR to a persistent disk mount (for example /var/data)
+// so accounts and messages survive restarts and redeploys. Without a
+// persistent disk the local data/ folder is ephemeral on Render's free plan.
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'chat.db');
-const TURSO_URL = process.env.TURSO_DATABASE_URL || '';
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const db = new DatabaseSync(DB_PATH);
 
-let client;
-if (TURSO_URL) {
-  client = createClient({ url: TURSO_URL, authToken: process.env.TURSO_AUTH_TOKEN || '' });
-} else {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  client = createClient({ url: `file:${DB_PATH}` });
-}
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
 
-function normalizeArgs(args) {
-  return args.map((a) => (a === undefined ? null : a));
-}
-
-// Small async wrapper keeping the old db.prepare(sql).get/all/run shape.
-const db = {
-  prepare(sql) {
-    return {
-      async get(...args) {
-        const result = await client.execute({ sql, args: normalizeArgs(args) });
-        return result.rows[0];
-      },
-      async all(...args) {
-        const result = await client.execute({ sql, args: normalizeArgs(args) });
-        return result.rows;
-      },
-      async run(...args) {
-        const result = await client.execute({ sql, args: normalizeArgs(args) });
-        return {
-          changes: result.rowsAffected,
-          lastInsertRowid: result.lastInsertRowid ? Number(result.lastInsertRowid) : 0,
-        };
-      },
-    };
-  },
-  async exec(sql) {
-    await client.executeMultiple(sql);
-  },
-};
-
-let initPromise = null;
-function initDb() {
-  if (!initPromise) {
-    initPromise = (async () => {
-      await db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -167,32 +126,40 @@ function initDb() {
   );
 `);
 
-      // Safe migrations for existing databases
-      const migrations = [
-        ['messages', 'image_data', 'ALTER TABLE messages ADD COLUMN image_data TEXT'],
-        ['messages', 'deleted_at', 'ALTER TABLE messages ADD COLUMN deleted_at INTEGER'],
-        ['stories', 'song_id', 'ALTER TABLE stories ADD COLUMN song_id TEXT'],
-        ['stories', 'song_title', 'ALTER TABLE stories ADD COLUMN song_title TEXT'],
-        ['stories', 'filter_name', "ALTER TABLE stories ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal'"],
-        ['posts', 'song_id', 'ALTER TABLE posts ADD COLUMN song_id TEXT'],
-        ['posts', 'song_title', 'ALTER TABLE posts ADD COLUMN song_title TEXT'],
-        ['posts', 'filter_name', "ALTER TABLE posts ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal'"],
-        ['users', 'avatar_data', 'ALTER TABLE users ADD COLUMN avatar_data TEXT'],
-      ];
-      const colsByTable = {};
-      for (const [table, column, sql] of migrations) {
-        if (!colsByTable[table]) {
-          const rows = await db.prepare(`PRAGMA table_info(${table})`).all();
-          colsByTable[table] = rows.map((c) => c.name);
-        }
-        if (!colsByTable[table].includes(column)) {
-          await db.exec(sql);
-        }
-      }
-      console.log(`Database ready (${TURSO_URL ? 'Turso permanent' : 'local file'})`);
-    })();
-  }
-  return initPromise;
+// Safe migrations for existing databases
+const msgCols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+if (!msgCols.includes('image_data')) {
+  db.exec('ALTER TABLE messages ADD COLUMN image_data TEXT;');
+}
+if (!msgCols.includes('deleted_at')) {
+  db.exec('ALTER TABLE messages ADD COLUMN deleted_at INTEGER;');
 }
 
-module.exports = { db, initDb, client };
+const storyCols = db.prepare('PRAGMA table_info(stories)').all().map((c) => c.name);
+if (!storyCols.includes('song_id')) {
+  db.exec('ALTER TABLE stories ADD COLUMN song_id TEXT;');
+}
+if (!storyCols.includes('song_title')) {
+  db.exec('ALTER TABLE stories ADD COLUMN song_title TEXT;');
+}
+if (!storyCols.includes('filter_name')) {
+  db.exec("ALTER TABLE stories ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal';");
+}
+
+const postCols = db.prepare('PRAGMA table_info(posts)').all().map((c) => c.name);
+if (!postCols.includes('song_id')) {
+  db.exec('ALTER TABLE posts ADD COLUMN song_id TEXT;');
+}
+if (!postCols.includes('song_title')) {
+  db.exec('ALTER TABLE posts ADD COLUMN song_title TEXT;');
+}
+if (!postCols.includes('filter_name')) {
+  db.exec("ALTER TABLE posts ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal';");
+}
+
+const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!userCols.includes('avatar_data')) {
+  db.exec('ALTER TABLE users ADD COLUMN avatar_data TEXT;');
+}
+
+module.exports = { db };

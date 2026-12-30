@@ -1,22 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { WebSocket } = require('ws');
-const { server, initDb } = require('../src/server');
+const { server } = require('../src/server');
 const { db } = require('../src/db');
 
 let baseUrl = '';
 let wsUrl = '';
 
-async function cleanTestUsers() {
-  await db.exec(`
+function cleanTestUsers() {
+  db.exec(`
     DELETE FROM groups WHERE name = 'Friends Lounge';
     DELETE FROM users WHERE username IN ('Alice', 'Bob');
   `);
 }
 
 test.before(async () => {
-  await initDb();
-  await cleanTestUsers();
+  cleanTestUsers();
   await new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address();
@@ -28,7 +27,7 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  await cleanTestUsers();
+  cleanTestUsers();
   await new Promise((resolve) => server.close(resolve));
 });
 
