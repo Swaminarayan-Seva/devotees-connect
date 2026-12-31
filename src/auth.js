@@ -102,18 +102,20 @@ async function getUserByToken(db, token) {
   const row = await db
     .prepare(
       `SELECT u.id, u.username, u.avatar_color, u.avatar_data, u.bio, u.last_seen, u.created_at,
-              s.created_at AS session_created_at
+              u.is_banned, s.created_at AS session_created_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
     )
     .get(hashToken(token));
   if (!row) return null;
+  // A banned/suspended account's existing token stops working at once.
+  if (row.is_banned) return null;
   if (Date.now() - row.session_created_at > SESSION_TTL_MS) {
     await deleteSession(db, token);
     return null;
   }
-  const { session_created_at, ...user } = row;
+  const { session_created_at, is_banned, ...user } = row;
   return user;
 }
 

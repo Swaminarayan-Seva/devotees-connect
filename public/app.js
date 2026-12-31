@@ -40,12 +40,12 @@ const state = {
   hasOlderMessages: false,
   loadingOlderMessages: false,
   replyTo: null,
-  chatImageData: null,
+  chatMedia: null, // { data, type, name, mime }
   postImageData: null,
   postFilter: 'normal',
   postSong: null, // { id, title, start, end }
   draftAvatarData: undefined, // undefined = unchanged, null = removed, string = new DP
-  storyImageData: null,
+  storyMedia: null, // { data, type, name, mime }
   storyFilter: 'normal',
   storySong: null, // { id, title, start, end }
   storyBg: STORY_GRADIENTS[0],
@@ -109,6 +109,7 @@ const messagesList = document.getElementById('messages-list');
 
 const chatImageBar = document.getElementById('chat-image-bar');
 const chatImagePreview = document.getElementById('chat-image-preview');
+const chatMediaLabel = document.getElementById('chat-media-label');
 const chatPhotoInput = document.getElementById('chat-photo-input');
 
 const replyBar = document.getElementById('reply-bar');
@@ -143,6 +144,7 @@ const storyViewerName = document.getElementById('story-viewer-name');
 const storyViewerTime = document.getElementById('story-viewer-time');
 const storyViewerStage = document.getElementById('story-viewer-stage');
 const storyViewerImg = document.getElementById('story-viewer-img');
+const storyViewerMedia = document.getElementById('story-viewer-media');
 const storyViewerText = document.getElementById('story-viewer-text');
 const storyViewerFooter = document.getElementById('story-viewer-footer');
 const storyViewerMusic = document.getElementById('story-viewer-music');
@@ -155,6 +157,7 @@ const storyReplyInput = document.getElementById('story-reply-input');
 const storyCreateModal = document.getElementById('story-create-modal');
 const storyPreviewBox = document.getElementById('story-preview-box');
 const storyPhotoPreview = document.getElementById('story-photo-preview');
+const storyMediaPreview = document.getElementById('story-media-preview');
 const storyTextInput = document.getElementById('story-text-input');
 const storyPhotoInput = document.getElementById('story-photo-input');
 const storyBgPicker = document.getElementById('story-bg-picker');
@@ -197,6 +200,15 @@ const adminModal = document.getElementById('admin-modal');
 const adminError = document.getElementById('admin-error');
 const adminReportsList = document.getElementById('admin-reports-list');
 const adminUsersList = document.getElementById('admin-users-list');
+const adminStatsEl = document.getElementById('admin-stats');
+const adminPostsList = document.getElementById('admin-posts-list');
+const adminStoriesList = document.getElementById('admin-stories-list');
+const adminAnnouncementInput = document.getElementById('admin-announcement-input');
+const adminAnnouncementPublishBtn = document.getElementById('admin-announcement-publish');
+const adminAnnouncementClearBtn = document.getElementById('admin-announcement-clear');
+const announcementBanner = document.getElementById('announcement-banner');
+const announcementTextEl = document.getElementById('announcement-text');
+const announcementDismissBtn = document.getElementById('announcement-dismiss');
 const bioForm = document.getElementById('bio-form');
 const bioInput = document.getElementById('bio-input');
 const dpSettingsPreview = document.getElementById('dp-settings-preview');
@@ -338,6 +350,134 @@ function compressImageFile(file, maxDim = 960) {
   });
 }
 
+// ---------- Media attachments (chat + story) ----------
+// Images/GIF, video, audio, PDF and common documents/ZIP, max 4 MB.
+// The server re-validates the data URL MIME against the same allowlist;
+// dangerous types (html, svg, js, exe, sh, bat, ...) are blocked.
+const MAX_MEDIA_BYTES = 4 * 1024 * 1024;
+const MEDIA_EXTENSIONS = {
+  jpg: ['image/jpeg', 'image'], jpeg: ['image/jpeg', 'image'], png: ['image/png', 'image'],
+  gif: ['image/gif', 'image'], webp: ['image/webp', 'image'], bmp: ['image/bmp', 'image'],
+  avif: ['image/avif', 'image'],
+  mp4: ['video/mp4', 'video'], webm: ['video/webm', 'video'], mov: ['video/quicktime', 'video'],
+  mp3: ['audio/mpeg', 'audio'], wav: ['audio/wav', 'audio'], ogg: ['audio/ogg', 'audio'],
+  m4a: ['audio/x-m4a', 'audio'], aac: ['audio/aac', 'audio'],
+  pdf: ['application/pdf', 'pdf'], txt: ['text/plain', 'file'],
+  doc: ['application/msword', 'file'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'file'],
+  xls: ['application/vnd.ms-excel', 'file'],
+  xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'file'],
+  ppt: ['application/vnd.ms-powerpoint', 'file'],
+  pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'file'],
+  zip: ['application/zip', 'file'],
+};
+const ALLOWED_MEDIA_MIMES = new Set(Object.values(MEDIA_EXTENSIONS).map(([mime]) => mime));
+
+function mediaLabel(media) {
+  if (!media) return '';
+  const type = media.media_type || media.type;
+  const name = media.media_name || media.name;
+  if (type === 'video') return '🎥 Video';
+  if (type === 'audio') return '🎵 Audio';
+  if (type === 'pdf') return name ? `📄 ${name}` : '📄 PDF';
+  if (type === 'file') return name ? `📎 ${name}` : '📎 File';
+  if (type === 'image' || media.image_data || media.data) return '📷 Photo';
+  return '';
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+// Returns { data, type, name, mime }. Throws with a user-facing message.
+async function readMediaFile(file, imageMaxDim = 900) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const known = MEDIA_EXTENSIONS[ext];
+  const declaredMime = (file.type || '').toLowerCase();
+  if (!known || (declaredMime && declaredMime !== 'application/octet-stream' && !ALLOWED_MEDIA_MIMES.has(declaredMime))) {
+    throw new Error('This file type is not allowed. Send image, GIF, video, audio, PDF, document or ZIP files only.');
+  }
+  const [mime, type] = known;
+  if (file.size > MAX_MEDIA_BYTES && !(type === 'image' && ext !== 'gif')) {
+    throw new Error('File is too large. Maximum size is 4 MB.');
+  }
+  let data;
+  if (type === 'image' && ext !== 'gif') {
+    data = await compressImageFile(file, imageMaxDim); // JPEG, keeps size small
+    return { data, type, name: file.name, mime: 'image/jpeg' };
+  }
+  const raw = await readFileAsDataUrl(file);
+  // Normalize the prefix to the canonical MIME for the extension; the
+  // server still validates it against its allowlist.
+  data = String(raw).replace(/^data:[^;,]*/, `data:${mime}`);
+  return { data, type, name: file.name, mime };
+}
+
+function mediaFromRow(row) {
+  if (!row?.image_data && !row?.data) return null;
+  return {
+    data: row.image_data || row.data,
+    type: row.media_type || row.type || 'image',
+    name: row.media_name || row.name || null,
+  };
+}
+
+// Builds a safe DOM element for a media attachment (filename via
+// textContent only). Returns null for images handled by existing <img>.
+function createMediaElement(media, { story = false } = {}) {
+  if (!media?.data) return null;
+  if (media.type === 'video') {
+    const video = document.createElement('video');
+    video.className = story ? 'story-media-video' : 'bubble-video';
+    video.src = media.data;
+    video.controls = true;
+    video.playsInline = true;
+    if (story) {
+      video.autoplay = true;
+      video.loop = true;
+      video.muted = true; // starts muted; mute toggle can unmute
+    }
+    return video;
+  }
+  if (media.type === 'audio') {
+    const wrap = document.createElement('div');
+    wrap.className = story ? 'story-media-audio' : 'bubble-audio';
+    const label = document.createElement('div');
+    label.className = 'media-file-name';
+    label.textContent = `🎵 ${media.name || 'Audio'}`;
+    const audio = document.createElement('audio');
+    audio.src = media.data;
+    audio.controls = true;
+    if (story) audio.loop = true;
+    wrap.append(label, audio);
+    return wrap;
+  }
+  if (media.type === 'pdf' || media.type === 'file') {
+    const link = document.createElement('a');
+    link.className = story ? 'story-media-file' : 'bubble-file';
+    link.href = media.data;
+    link.download = media.name || (media.type === 'pdf' ? 'document.pdf' : 'file');
+    link.rel = 'noopener';
+    link.target = '_blank';
+    const icon = document.createElement('span');
+    icon.textContent = media.type === 'pdf' ? '📄' : '📎';
+    const name = document.createElement('span');
+    name.className = 'media-file-name';
+    name.textContent = media.name || (media.type === 'pdf' ? 'PDF document' : 'File');
+    const hint = document.createElement('span');
+    hint.className = 'media-file-hint';
+    hint.textContent = 'Tap to download';
+    link.append(icon, name, hint);
+    return link;
+  }
+  return null;
+}
+
 const BACKEND_URL = (window.BACKEND_URL || '').replace(/\/$/, '');
 
 async function api(path, options = {}) {
@@ -431,7 +571,37 @@ async function boot() {
   }
 }
 
+// ---------- Announcement banner (set by admin) ----------
+let currentAnnouncement = null;
+function showAnnouncement(text) {
+  currentAnnouncement = text || null;
+  if (!announcementBanner) return;
+  if (!currentAnnouncement || localStorage.getItem('fc_announcement_dismissed') === currentAnnouncement) {
+    announcementBanner.classList.add('hidden');
+    return;
+  }
+  announcementTextEl.textContent = currentAnnouncement;
+  announcementBanner.classList.remove('hidden');
+}
+async function loadAnnouncement() {
+  try {
+    const data = await api('/api/announcement');
+    showAnnouncement(data.announcement || null);
+  } catch {
+    showAnnouncement(null);
+  }
+}
+if (announcementDismissBtn) {
+  announcementDismissBtn.addEventListener('click', () => {
+    if (currentAnnouncement) {
+      localStorage.setItem('fc_announcement_dismissed', currentAnnouncement);
+    }
+    announcementBanner.classList.add('hidden');
+  });
+}
+
 function showAuth() {
+  showAnnouncement(null);
   if (state.ws) {
     state.ws.close();
     state.ws = null;
@@ -444,6 +614,7 @@ async function enterApp() {
   authView.classList.add('hidden');
   appView.classList.remove('hidden');
   renderMe();
+  loadAnnouncement();
   await Promise.all([loadChats(), loadStories(), loadPosts()]);
   connectWebSocket();
 }
@@ -560,7 +731,7 @@ function handleWsEvent(ev) {
     const otherId = msg.sender_id === state.me.id ? msg.receiver_id : msg.sender_id;
     const friend = state.friends.find((f) => f.id === otherId);
     if (friend) {
-      friend.last_message = { ...msg, content: msg.content || (msg.image_data ? '📷 Photo' : '') };
+      friend.last_message = { ...msg, content: msg.content || mediaLabel(msg) };
       const isViewing = state.activeChat?.type === 'dm' && state.activeChat.id === otherId;
       if (msg.sender_id !== state.me.id && !isViewing) {
         friend.unread_count = (friend.unread_count || 0) + 1;
@@ -603,7 +774,7 @@ function handleWsEvent(ev) {
     const msg = ev.message;
     const group = state.groups.find((g) => g.id === msg.group_id);
     if (group) {
-      group.last_message = { ...msg, content: msg.content || (msg.image_data ? '📷 Photo' : '') };
+      group.last_message = { ...msg, content: msg.content || mediaLabel(msg) };
     }
     if (state.activeChat?.type === 'group' && state.activeChat.id === msg.group_id) {
       appendOrUpdateMessage(msg, ev.clientTempId);
@@ -627,6 +798,8 @@ function handleWsEvent(ev) {
       m.deleted_at = ev.deleted_at;
       m.content = '';
       m.image_data = null;
+      m.media_type = null;
+      m.media_name = null;
       m.reactions = [];
       renderMessages();
     }
@@ -645,6 +818,13 @@ function handleWsEvent(ev) {
       emptyState.classList.remove('hidden');
     }
     renderChatList();
+  } else if (ev.type === 'announcement:updated') {
+    showAnnouncement(ev.announcement || null);
+  } else if (ev.type === 'user:banned' || ev.type === 'user:unbanned') {
+    loadChats();
+  } else if (ev.type === 'post:deleted') {
+    state.posts = state.posts.filter((post) => post.id !== ev.postId);
+    renderPosts();
   } else if (ev.type === 'post:new') {
     if (state.activeNav === 'feed' && !state.feedSavedOnly) {
       if (!state.posts.some((p) => p.id === ev.post.id)) {
@@ -731,7 +911,7 @@ function renderStatusWorkspaceList() {
           <span class="chat-item-time">${formatSidebarTime(lastItem.created_at)} ${formatClock(lastItem.created_at)}</span>
         </div>
         <div class="chat-item-bottom">
-          <span class="chat-item-preview">${lastItem.song_title ? `🎵 ${escapeHtml(lastItem.song_title)}` : escapeHtml(lastItem.text || '📷 Photo status')}</span>
+          <span class="chat-item-preview">${lastItem.song_title ? `🎵 ${escapeHtml(lastItem.song_title)}` : escapeHtml(lastItem.text || mediaLabel(lastItem) || '📷 Photo status')}</span>
         </div>
       `;
       row.append(ring, body);
@@ -1117,11 +1297,13 @@ function renderFilterStrip(containerEl, imageData, activeFilter, onSelect) {
 function openCreateStoryModal() {
   window.musicPlayer.stop();
   storyTextInput.value = '';
-  state.storyImageData = null;
+  state.storyMedia = null;
   state.storyFilter = 'normal';
   state.storySong = null;
   syncSongLabel('story');
   storyPhotoPreview.className = 'hidden';
+  storyMediaPreview.innerHTML = '';
+  storyMediaPreview.classList.add('hidden');
   storyPreviewBox.classList.remove('has-photo');
   storyFilterStrip.classList.add('hidden');
   state.storyBg = STORY_GRADIENTS[0];
@@ -1161,31 +1343,50 @@ document.getElementById('story-cycle-bg').addEventListener('click', () => {
 
 storyPhotoInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
-  if (!file) return;
-  state.storyImageData = await compressImageFile(file, 900);
-  state.storyFilter = 'normal';
-  storyPhotoPreview.src = state.storyImageData;
-  storyPhotoPreview.className = 'filter-normal';
-  storyPreviewBox.classList.add('has-photo');
-  renderFilterStrip(storyFilterStrip, state.storyImageData, state.storyFilter, (fid) => {
-    state.storyFilter = fid;
-    storyPhotoPreview.className = `filter-${fid}`;
-    renderFilterStrip(storyFilterStrip, state.storyImageData, fid, arguments.callee);
-  });
   e.target.value = '';
+  if (!file) return;
+  try {
+    state.storyMedia = await readMediaFile(file, 900);
+  } catch (err) {
+    alert(err.message || 'Could not attach this file.');
+    return;
+  }
+  state.storyFilter = 'normal';
+  storyMediaPreview.innerHTML = '';
+  if (state.storyMedia.type === 'image') {
+    storyMediaPreview.classList.add('hidden');
+    storyPhotoPreview.src = state.storyMedia.data;
+    storyPhotoPreview.className = 'filter-normal';
+    storyPreviewBox.classList.add('has-photo');
+    renderFilterStrip(storyFilterStrip, state.storyMedia.data, state.storyFilter, (fid) => {
+      state.storyFilter = fid;
+      storyPhotoPreview.className = `filter-${fid}`;
+      renderFilterStrip(storyFilterStrip, state.storyMedia.data, fid, arguments.callee);
+    });
+  } else {
+    storyPhotoPreview.className = 'hidden';
+    storyFilterStrip.classList.add('hidden');
+    storyPreviewBox.classList.add('has-photo');
+    const el = createMediaElement(state.storyMedia, { story: true });
+    if (el) storyMediaPreview.appendChild(el);
+    storyMediaPreview.classList.remove('hidden');
+  }
 });
 
 document.getElementById('story-create-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   window.musicPlayer.stop();
   const text = storyTextInput.value.trim();
-  if (!text && !state.storyImageData) return;
+  if (!text && !state.storyMedia) return;
   await api('/api/stories', {
     method: 'POST',
     body: JSON.stringify({
       text,
       bg_gradient: state.storyBg,
-      image_data: state.storyImageData,
+      image_data: state.storyMedia ? state.storyMedia.data : null,
+      media_data: state.storyMedia ? state.storyMedia.data : null,
+      media_type: state.storyMedia ? state.storyMedia.type : null,
+      media_name: state.storyMedia ? state.storyMedia.name : null,
       filter_name: state.storyFilter,
       song_id: state.storySong ? state.storySong.id : null,
       song_title: state.storySong ? state.storySong.title : null,
@@ -1206,6 +1407,8 @@ function openStoryViewer(bucketIdx) {
 
 function closeStoryViewer() {
   window.musicPlayer.stop();
+  storyViewerMedia.querySelectorAll('video, audio').forEach((el) => { el.pause(); el.removeAttribute('src'); });
+  storyViewerMedia.innerHTML = '';
   storyViewerModal.classList.add('hidden');
   loadStories();
 }
@@ -1229,17 +1432,36 @@ function renderStorySlide() {
   storyViewerTime.textContent = formatClock(item.created_at);
   storyViewerStage.style.background = safeGradient(item.bg_gradient);
 
-  if (item.image_data) {
-    storyViewerImg.src = item.image_data;
+  const itemMedia = mediaFromRow(item);
+  storyViewerMedia.querySelectorAll('video, audio').forEach((el) => el.pause());
+  storyViewerMedia.innerHTML = '';
+  if (itemMedia && itemMedia.type === 'image') {
+    storyViewerImg.src = itemMedia.data;
     storyViewerImg.className = `filter-${safeFilterName(item.filter_name)}`;
     storyViewerStage.classList.add('has-photo');
+    storyViewerMedia.classList.add('hidden');
+  } else if (itemMedia) {
+    storyViewerImg.className = 'hidden';
+    storyViewerStage.classList.add('has-photo');
+    const el = createMediaElement(itemMedia, { story: true });
+    if (el) storyViewerMedia.appendChild(el);
+    storyViewerMedia.classList.remove('hidden');
+    const av = storyViewerMedia.querySelector('video, audio');
+    if (av) {
+      av.muted = itemMedia.type === 'video' ? true : state.storyMuted;
+      av.play?.().catch(() => {});
+    }
   } else {
     storyViewerImg.className = 'hidden';
+    storyViewerMedia.classList.add('hidden');
     storyViewerStage.classList.remove('has-photo');
   }
   storyViewerText.textContent = item.text || '';
 
-  if (item.song_id) {
+  // Avoid double audio: a chosen song plays only when the story media is
+  // not itself video/audio. Video starts muted; the mute toggle unmutes it.
+  const hasAudioMedia = itemMedia && (itemMedia.type === 'video' || itemMedia.type === 'audio');
+  if (item.song_id && !hasAudioMedia) {
     storyViewerMute.classList.remove('hidden');
     storyViewerMute.textContent = state.storyMuted ? '🔇' : '🔊';
     storyViewerMusic.classList.remove('hidden');
@@ -1251,8 +1473,13 @@ function renderStorySlide() {
     else window.musicPlayer.stop();
   } else {
     window.musicPlayer.stop();
-    storyViewerMute.classList.add('hidden');
     storyViewerMusic.classList.add('hidden');
+    if (hasAudioMedia) {
+      storyViewerMute.classList.remove('hidden');
+      storyViewerMute.textContent = '🔇';
+    } else {
+      storyViewerMute.classList.add('hidden');
+    }
   }
 
   const isMine = bucket.user_id === state.me.id;
@@ -1278,6 +1505,14 @@ storyViewerDelete.addEventListener('click', async () => {
 });
 
 storyViewerMute.addEventListener('click', () => {
+  const av = storyViewerMedia.querySelector('video, audio');
+  if (av) {
+    av.muted = !av.muted;
+    state.storyMuted = av.muted;
+    storyViewerMute.textContent = av.muted ? '🔇' : '🔊';
+    if (!av.muted) av.play?.().catch(() => {});
+    return;
+  }
   state.storyMuted = !state.storyMuted;
   renderStorySlide();
 });
@@ -1287,6 +1522,7 @@ storyViewerMusic.addEventListener('click', () => {
   const bucket = state.stories[state.storyViewer.bucketIndex];
   const item = bucket?.items[state.storyViewer.itemIndex];
   if (!item?.song_id) return;
+  if (item.media_type === 'video' || item.media_type === 'audio') return;
   state.storyMuted = false;
   window.musicPlayer.play(item.song_id, { start: item.song_start, end: item.song_end });
   storyViewerMute.textContent = '🔊';
@@ -2076,12 +2312,16 @@ function renderMessages(scrollToBottom = false) {
         bubble.appendChild(replyBox);
       }
 
-      if (m.image_data) {
+      const msgMedia = mediaFromRow(m);
+      if (msgMedia && msgMedia.type === 'image') {
         const img = document.createElement('img');
         img.className = 'bubble-img';
-        img.src = m.image_data;
-        img.alt = 'Shared photo';
+        img.src = msgMedia.data;
+        img.alt = msgMedia.name || 'Shared photo';
         bubble.appendChild(img);
+      } else if (msgMedia) {
+        const el = createMediaElement(msgMedia);
+        if (el) bubble.appendChild(el);
       }
 
       if (m.content) {
@@ -2144,7 +2384,7 @@ function renderMessages(scrollToBottom = false) {
         state.replyTo = {
           id: m.id,
           sender_username: isOut ? 'You' : m.sender_username,
-          content: m.content || '📷 Photo',
+          content: m.content || mediaLabel(m) || '📷 Photo',
         };
         renderReplyBar();
         messageInput.focus();
@@ -2186,18 +2426,44 @@ replyCancel.addEventListener('click', () => {
   renderReplyBar();
 });
 
+function renderChatMediaPreview() {
+  chatImageBar.querySelectorAll('.chat-media-preview-el').forEach((el) => el.remove());
+  if (!state.chatMedia) {
+    chatImageBar.classList.add('hidden');
+    chatMediaLabel.textContent = '';
+    return;
+  }
+  if (state.chatMedia.type === 'image') {
+    chatImagePreview.src = state.chatMedia.data;
+    chatImagePreview.classList.remove('hidden');
+  } else {
+    chatImagePreview.classList.add('hidden');
+    const el = createMediaElement(state.chatMedia);
+    if (el) {
+      el.classList.add('chat-media-preview-el');
+      chatImageBar.insertBefore(el, chatMediaLabel);
+    }
+  }
+  chatMediaLabel.textContent = `${mediaLabel(state.chatMedia)}${state.chatMedia.name && state.chatMedia.type !== 'file' && state.chatMedia.type !== 'pdf' ? ` • ${state.chatMedia.name}` : ''}`;
+  chatImageBar.classList.remove('hidden');
+}
+
 chatPhotoInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
-  if (!file) return;
-  state.chatImageData = await compressImageFile(file, 900);
-  chatImagePreview.src = state.chatImageData;
-  chatImageBar.classList.remove('hidden');
   e.target.value = '';
+  if (!file) return;
+  try {
+    state.chatMedia = await readMediaFile(file, 900);
+  } catch (err) {
+    alert(err.message || 'Could not attach this file.');
+    return;
+  }
+  renderChatMediaPreview();
 });
 
 document.getElementById('chat-image-cancel').addEventListener('click', () => {
-  state.chatImageData = null;
-  chatImageBar.classList.add('hidden');
+  state.chatMedia = null;
+  renderChatMediaPreview();
 });
 
 // ---------- Composer & Typing ----------
@@ -2231,8 +2497,9 @@ composerForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!state.activeChat) return;
   const content = messageInput.value.trim();
-  const imageData = state.chatImageData;
-  if (!content && !imageData) return;
+  const media = state.chatMedia;
+  const imageData = media ? media.data : null;
+  if (!content && !media) return;
 
   const clientTempId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const replyToId = state.replyTo?.id || null;
@@ -2246,6 +2513,8 @@ composerForm.addEventListener('submit', async (e) => {
     sender_avatar_color: state.me.avatar_color,
     content,
     image_data: imageData,
+    media_type: media ? media.type : null,
+    media_name: media ? media.name : null,
     reply_preview: state.replyTo
       ? { sender_username: state.replyTo.sender_username, content: state.replyTo.content }
       : null,
@@ -2257,8 +2526,8 @@ composerForm.addEventListener('submit', async (e) => {
 
   messageInput.value = '';
   messageInput.style.height = 'auto';
-  state.chatImageData = null;
-  chatImageBar.classList.add('hidden');
+  state.chatMedia = null;
+  renderChatMediaPreview();
   state.replyTo = null;
   renderReplyBar();
   sendTyping(false);
@@ -2272,6 +2541,9 @@ composerForm.addEventListener('submit', async (e) => {
           receiverId: target.id,
           content,
           imageData,
+          mediaData: imageData,
+          mediaType: media ? media.type : null,
+          mediaName: media ? media.name : null,
           replyToId,
           clientTempId,
         })
@@ -2283,6 +2555,9 @@ composerForm.addEventListener('submit', async (e) => {
           groupId: target.id,
           content,
           imageData,
+          mediaData: imageData,
+          mediaType: media ? media.type : null,
+          mediaName: media ? media.name : null,
           replyToId,
           clientTempId,
         })
@@ -2297,7 +2572,7 @@ composerForm.addEventListener('submit', async (e) => {
           : `/api/messages/group/${target.id}`;
       const { message } = await api(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ content, imageData, replyToId }),
+        body: JSON.stringify({ content, imageData, mediaData: imageData, mediaType: media ? media.type : null, mediaName: media ? media.name : null, replyToId }),
       });
       appendOrUpdateMessage(message, clientTempId);
       renderChatList();
@@ -2446,22 +2721,144 @@ function adminDate(ts) {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function adminShowError(err, fallback) {
+  adminError.textContent = err?.message || fallback;
+  adminError.classList.remove('hidden');
+}
+
 async function loadAdminPanel() {
   adminError.classList.add('hidden');
+  adminStatsEl.innerHTML = '<div class="chat-list-empty">Loading dashboard...</div>';
   adminReportsList.innerHTML = '<div class="chat-list-empty">Loading reports...</div>';
   adminUsersList.innerHTML = '<div class="chat-list-empty">Loading users...</div>';
+  adminPostsList.innerHTML = '<div class="chat-list-empty">Loading posts...</div>';
+  adminStoriesList.innerHTML = '<div class="chat-list-empty">Loading stories...</div>';
   try {
-    const [reportsData, usersData] = await Promise.all([
-      api('/api/admin/reports'),
-      api('/api/admin/users'),
-    ]);
+    const [statsData, announcementData, reportsData, usersData, postsData, storiesData] =
+      await Promise.all([
+        api('/api/admin/stats'),
+        api('/api/announcement'),
+        api('/api/admin/reports'),
+        api('/api/admin/users'),
+        api('/api/admin/posts'),
+        api('/api/admin/stories'),
+      ]);
+    renderAdminStats(statsData.stats || {});
+    if (adminAnnouncementInput) {
+      adminAnnouncementInput.value = announcementData.announcement || '';
+    }
     renderAdminReports(reportsData.reports || []);
     renderAdminUsers(usersData.users || []);
+    renderAdminPosts(postsData.posts || []);
+    renderAdminStories(storiesData.stories || []);
   } catch (err) {
-    adminError.textContent = err.message || 'Could not load admin data.';
-    adminError.classList.remove('hidden');
+    adminShowError(err, 'Could not load admin data.');
+    adminStatsEl.innerHTML = '';
     adminReportsList.innerHTML = '';
     adminUsersList.innerHTML = '';
+    adminPostsList.innerHTML = '';
+    adminStoriesList.innerHTML = '';
+  }
+}
+
+function renderAdminStats(stats) {
+  adminStatsEl.innerHTML = '';
+  const items = [
+    ['Users', stats.total_users],
+    ['Messages', stats.total_messages],
+    ['Groups', stats.total_groups],
+    ['Posts', stats.total_posts],
+    ['Active stories', stats.active_stories],
+    ['Reports', stats.total_reports],
+    ['New users (7 days)', stats.new_users_last_7_days],
+    ['Banned users', stats.banned_users],
+  ];
+  for (const [label, value] of items) {
+    const card = document.createElement('div');
+    card.className = 'admin-stat';
+    const valueEl = document.createElement('span');
+    valueEl.className = 'admin-stat-value';
+    valueEl.textContent = String(Number(value) || 0);
+    const labelEl = document.createElement('span');
+    labelEl.className = 'admin-stat-label';
+    labelEl.textContent = label;
+    card.append(valueEl, labelEl);
+    adminStatsEl.appendChild(card);
+  }
+}
+
+function renderAdminPosts(posts) {
+  adminPostsList.innerHTML = '';
+  if (!posts.length) {
+    adminPostsList.innerHTML = '<div class="chat-list-empty">No posts yet.</div>';
+    return;
+  }
+  for (const post of posts) {
+    const row = document.createElement('div');
+    row.className = 'admin-row';
+    row.innerHTML = `
+      <div class="admin-row-main">
+        <strong>${escapeHtml(post.author_username)}</strong>
+        <span class="admin-row-sub">Post #${escapeHtml(post.id)} • ${escapeHtml(adminDate(post.created_at))}${post.has_media ? ' • 📷 Photo' : ''}</span>
+        <span class="admin-row-reason">${escapeHtml(post.caption || '(no caption)')}</span>
+      </div>`;
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-secondary btn-sm admin-delete-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`Delete this post by "${post.author_username}"? This cannot be undone.`)) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/api/admin/posts/${post.id}`, { method: 'DELETE' });
+        await loadAdminPanel();
+        loadPosts();
+      } catch (err) {
+        adminShowError(err, 'Could not delete post.');
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    adminPostsList.appendChild(row);
+  }
+}
+
+function renderAdminStories(stories) {
+  adminStoriesList.innerHTML = '';
+  if (!stories.length) {
+    adminStoriesList.innerHTML = '<div class="chat-list-empty">No active stories.</div>';
+    return;
+  }
+  for (const story of stories) {
+    const row = document.createElement('div');
+    row.className = 'admin-row';
+    const mediaNote = story.has_media
+      ? ` • ${escapeHtml(mediaLabel({ media_type: story.media_type, media_name: story.media_name }) || 'Media')}`
+      : '';
+    row.innerHTML = `
+      <div class="admin-row-main">
+        <strong>${escapeHtml(story.author_username)}</strong>
+        <span class="admin-row-sub">Story #${escapeHtml(story.id)} • ${escapeHtml(adminDate(story.created_at))}${mediaNote}</span>
+        <span class="admin-row-reason">${escapeHtml(story.text || '(no text)')}</span>
+      </div>`;
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-secondary btn-sm admin-delete-btn';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`Delete this story by "${story.author_username}"? This cannot be undone.`)) return;
+      delBtn.disabled = true;
+      try {
+        await api(`/api/admin/stories/${story.id}`, { method: 'DELETE' });
+        await loadAdminPanel();
+        loadStories();
+      } catch (err) {
+        adminShowError(err, 'Could not delete story.');
+        delBtn.disabled = false;
+      }
+    });
+    row.appendChild(delBtn);
+    adminStoriesList.appendChild(row);
   }
 }
 
@@ -2480,6 +2877,21 @@ function renderAdminReports(reports) {
         <span class="admin-row-sub">reported ${escapeHtml(r.target_type)} #${escapeHtml(r.target_id)} • ${escapeHtml(adminDate(r.created_at))}</span>
         <span class="admin-row-reason">${escapeHtml(r.reason)}</span>
       </div>`;
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'btn-secondary btn-sm';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', async () => {
+      dismissBtn.disabled = true;
+      try {
+        await api(`/api/admin/reports/${r.id}`, { method: 'DELETE' });
+        await loadAdminPanel();
+      } catch (err) {
+        adminShowError(err, 'Could not dismiss report.');
+        dismissBtn.disabled = false;
+      }
+    });
+    row.appendChild(dismissBtn);
     adminReportsList.appendChild(row);
   }
 }
@@ -2496,10 +2908,86 @@ function renderAdminUsers(users) {
     const isSelf = state.me && u.id === state.me.id;
     row.innerHTML = `
       <div class="admin-row-main">
-        <strong>${escapeHtml(u.username)}${u.is_admin ? ' 🛡️ Admin' : ''}${isSelf ? ' (You)' : ''}</strong>
+        <strong>${escapeHtml(u.username)}${u.is_admin ? ' 🛡️ Admin' : ''}${isSelf ? ' (You)' : ''}${u.is_banned ? '<span class="admin-banned-badge">Banned</span>' : ''}</strong>
         <span class="admin-row-sub">Joined ${escapeHtml(adminDate(u.created_at))} • ${escapeHtml(u.message_count)} messages • ${escapeHtml(u.post_count)} posts</span>
       </div>`;
     if (!isSelf && !u.is_admin) {
+      const actions = document.createElement('div');
+      actions.className = 'admin-row-actions';
+      const banBtn = document.createElement('button');
+      banBtn.type = 'button';
+      banBtn.className = u.is_banned ? 'btn-secondary btn-sm' : 'btn-secondary btn-sm admin-ban-btn';
+      banBtn.textContent = u.is_banned ? 'Unban' : 'Ban';
+      banBtn.addEventListener('click', async () => {
+        const action = u.is_banned ? 'unban' : 'ban';
+        const warning = u.is_banned
+          ? `Unban "${u.username}"? They will be able to sign in again.`
+          : `Ban "${u.username}"? They will be signed out everywhere and cannot sign in until you unban them.`;
+        if (!window.confirm(warning)) return;
+        banBtn.disabled = true;
+        try {
+          await api(`/api/admin/users/${u.id}/${action}`, { method: 'POST' });
+          adminError.classList.add('hidden');
+          await loadAdminPanel();
+          loadChats();
+        } catch (err) {
+          adminShowError(err, `Could not ${action} user.`);
+          banBtn.disabled = false;
+        }
+      });
+      actions.appendChild(banBtn);
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'btn-secondary btn-sm';
+      resetBtn.textContent = 'Reset password';
+      resetBtn.addEventListener('click', async () => {
+        const temp = window.prompt(`Set a new temporary password for "${u.username}" (minimum 8 characters). Their old password will stop working and they will be signed out everywhere.`);
+        if (temp === null) return;
+        if (temp.length < 8) {
+          adminError.textContent = 'Password must be at least 8 characters.';
+          adminError.classList.remove('hidden');
+          return;
+        }
+        if (!window.confirm(`Reset password for "${u.username}" now?`)) return;
+        resetBtn.disabled = true;
+        try {
+          await api(`/api/admin/users/${u.id}/reset-password`, {
+            method: 'POST',
+            body: JSON.stringify({ password: temp }),
+          });
+          adminError.classList.add('hidden');
+          alert(`Password reset for "${u.username}". Give them the new temporary password.`);
+        } catch (err) {
+          adminError.textContent = err.message || 'Could not reset password.';
+          adminError.classList.remove('hidden');
+        } finally {
+          resetBtn.disabled = false;
+        }
+      });
+      actions.appendChild(resetBtn);
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = 'btn-secondary btn-sm';
+      genBtn.textContent = 'Generate temp password';
+      genBtn.addEventListener('click', async () => {
+        if (!window.confirm(`Generate a new temporary password for "${u.username}"? Their old password will stop working and they will be signed out everywhere.`)) return;
+        genBtn.disabled = true;
+        try {
+          const data = await api(`/api/admin/users/${u.id}/generate-temp-password`, { method: 'POST' });
+          adminError.classList.add('hidden');
+          window.prompt(
+            `Temporary password for "${u.username}". Copy it and give it to them. It is shown only this once:`,
+            data.temporary_password || ''
+          );
+        } catch (err) {
+          adminError.textContent = err.message || 'Could not generate temporary password.';
+          adminError.classList.remove('hidden');
+        } finally {
+          genBtn.disabled = false;
+        }
+      });
+      actions.appendChild(genBtn);
+      row.appendChild(actions);
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn-secondary btn-sm admin-delete-btn';
@@ -2517,10 +3005,51 @@ function renderAdminUsers(users) {
           delBtn.disabled = false;
         }
       });
-      row.appendChild(delBtn);
+      actions.appendChild(delBtn);
     }
     adminUsersList.appendChild(row);
   }
+}
+
+if (adminAnnouncementPublishBtn) {
+  adminAnnouncementPublishBtn.addEventListener('click', async () => {
+    const text = adminAnnouncementInput.value.trim();
+    if (!text) {
+      adminShowError(new Error('Write an announcement first.'), 'Write an announcement first.');
+      return;
+    }
+    adminAnnouncementPublishBtn.disabled = true;
+    try {
+      const data = await api('/api/admin/announcement', {
+        method: 'PUT',
+        body: JSON.stringify({ text }),
+      });
+      adminError.classList.add('hidden');
+      localStorage.removeItem('fc_announcement_dismissed');
+      showAnnouncement(data.announcement || null);
+      alert('Announcement published for all devotees.');
+    } catch (err) {
+      adminShowError(err, 'Could not publish announcement.');
+    } finally {
+      adminAnnouncementPublishBtn.disabled = false;
+    }
+  });
+}
+if (adminAnnouncementClearBtn) {
+  adminAnnouncementClearBtn.addEventListener('click', async () => {
+    if (!window.confirm('Clear the announcement for everyone?')) return;
+    adminAnnouncementClearBtn.disabled = true;
+    try {
+      await api('/api/admin/announcement', { method: 'DELETE' });
+      adminError.classList.add('hidden');
+      adminAnnouncementInput.value = '';
+      showAnnouncement(null);
+    } catch (err) {
+      adminShowError(err, 'Could not clear announcement.');
+    } finally {
+      adminAnnouncementClearBtn.disabled = false;
+    }
+  });
 }
 
 function openAdminPanel() {

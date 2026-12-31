@@ -1,4 +1,5 @@
 const http = require('node:http');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
@@ -44,11 +45,11 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '8mb' }));
 app.get('/healthz', async (req, res) =>
   res.json({ ok: true, database: process.env.TURSO_DATABASE_URL ? 'turso' : 'local', admin_configured: Boolean(String(process.env.ADMIN_USERNAME || '').trim()), admin_username_length: String(process.env.ADMIN_USERNAME || '').trim().replace(/\s+/g, ' ').length })
 );
@@ -171,6 +172,94 @@ async function parseReplyToId(raw, context) {
   return row ? id : null;
 }
 
+// --- Chat/story media attachments ---
+// Media is stored as a base64 data URL in the existing image_data column
+// (backward compatible with old photo rows); media_type/media_name describe
+// it. Only an allowlist of MIME types is accepted — the data URL prefix is
+// validated server-side and the filename is never trusted for the type.
+// Dangerous/active types (html, svg, js, exe, sh, bat, ...) are blocked.
+const MAX_MEDIA_BYTES = 4 * 1024 * 1024; // 4 MB original file (~5.4 MB base64)
+const MEDIA_MIME_TYPES = {
+  'image/jpeg': 'image',
+  'image/png': 'image',
+  'image/gif': 'image',
+  'image/webp': 'image',
+  'image/bmp': 'image',
+  'image/avif': 'image',
+  'video/mp4': 'video',
+  'video/webm': 'video',
+  'video/quicktime': 'video',
+  'audio/mpeg': 'audio',
+  'audio/mp3': 'audio',
+  'audio/wav': 'audio',
+  'audio/x-wav': 'audio',
+  'audio/ogg': 'audio',
+  'audio/mp4': 'audio',
+  'audio/x-m4a': 'audio',
+  'audio/aac': 'audio',
+  'application/pdf': 'pdf',
+  'text/plain': 'file',
+  'application/msword': 'file',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'file',
+  'application/vnd.ms-excel': 'file',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'file',
+  'application/vnd.ms-powerpoint': 'file',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'file',
+  'application/zip': 'file',
+  'application/x-zip-compressed': 'file',
+};
+
+function sanitizeMediaName(raw) {
+  if (typeof raw !== 'string') return null;
+  const base = raw.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+  return base || null;
+}
+
+function mediaPreviewLabel(mediaType, mediaName) {
+  if (mediaType === 'video') return '🎥 Video';
+  if (mediaType === 'audio') return '🎵 Audio';
+  if (mediaType === 'pdf') return mediaName ? `📄 ${mediaName}` : '📄 PDF';
+  if (mediaType === 'file') return mediaName ? `📎 ${mediaName}` : '📎 File';
+  if (mediaType === 'image') return '📷 Photo';
+  return '';
+}
+
+// Returns { data, type, name } (all null when no media), or { error, status }.
+function parseMediaAttachment(body) {
+  const raw =
+    body?.mediaData ?? body?.media_data ?? body?.imageData ?? body?.image_data ?? null;
+  if (raw === null || raw === undefined || raw === '') {
+    return { data: null, type: null, name: null };
+  }
+  if (typeof raw !== 'string') {
+    return { error: 'Invalid media file.', status: 400 };
+  }
+  const match = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+  if (!match) {
+    return { error: 'Invalid media file.', status: 400 };
+  }
+  const mime = match[1].toLowerCase();
+  const type = MEDIA_MIME_TYPES[mime];
+  if (!type) {
+    return {
+      error: 'This file type is not allowed. Send image, GIF, video, audio, PDF, document or ZIP files only.',
+      status: 400,
+    };
+  }
+  const b64 = match[2].replace(/\s/g, '');
+  const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  const byteLength = Math.floor((b64.length * 3) / 4) - padding;
+  if (byteLength <= 0) return { error: 'Invalid media file.', status: 400 };
+  if (byteLength > MAX_MEDIA_BYTES) {
+    return { error: 'File is too large. Maximum size is 4 MB.', status: 413 };
+  }
+  return {
+    data: raw,
+    type,
+    name: sanitizeMediaName(body?.mediaName ?? body?.media_name),
+  };
+}
+
 async function requireAuth(req, res, next) {
   const token = extractToken(req);
   const user = await getUserByToken(db, token);
@@ -210,13 +299,15 @@ async function formatMessageRow(row, viewerId = null) {
     group_id: row.group_id,
     content: isDeleted ? '' : row.content,
     image_data: isDeleted ? null : row.image_data || null,
+    media_type: isDeleted ? null : row.media_type || (row.image_data ? 'image' : null),
+    media_name: isDeleted ? null : row.media_name || null,
     deleted_at: row.deleted_at || null,
     reply_to_id: row.reply_to_id,
     reply_preview: row.reply_to_id
       ? {
           id: row.reply_to_id,
           sender_username: row.reply_sender_username || 'Unknown',
-          content: row.reply_deleted_at ? 'Message unsent' : row.reply_content || '📷 Photo',
+          content: row.reply_deleted_at ? 'Message unsent' : row.reply_content || mediaPreviewLabel(row.reply_media_type || (row.reply_image_data ? 'image' : null), row.reply_media_name) || '📷 Photo',
         }
       : null,
     reactions: isDeleted ? [] : await getReactionsForMessage(row.id, viewerId),
@@ -232,6 +323,9 @@ async function getMessageById(messageId, viewerId = null) {
               u.username AS sender_username,
               u.avatar_color AS sender_avatar_color,
               rm.content AS reply_content,
+              rm.image_data AS reply_image_data,
+              rm.media_type AS reply_media_type,
+              rm.media_name AS reply_media_name,
               rm.deleted_at AS reply_deleted_at,
               ru.username AS reply_sender_username
        FROM messages m
@@ -326,6 +420,11 @@ app.post('/api/login', loginLimiter, async (req, res) => {
   if (!verifyPassword(password, row.password_hash)) {
     return res.status(401).json({ error: 'Incorrect username or password.' });
   }
+  if (row.is_banned) {
+    return res.status(403).json({
+      error: 'Your account has been suspended by the admin. Please contact the admin.',
+    });
+  }
 
   const now = Date.now();
   await db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(now, row.id);
@@ -393,7 +492,7 @@ app.get('/api/chats', requireAuth, async (req, res) => {
   const clearedBeforeByOther = new Map(clearRows.map((r) => [r.other_id, r.cleared_before_id]));
 
   const lastDmStmt = db.prepare(
-    `SELECT id, sender_id, receiver_id, content, image_data, deleted_at, created_at, read_at
+    `SELECT id, sender_id, receiver_id, content, image_data, media_type, media_name, deleted_at, created_at, read_at
      FROM messages
      WHERE group_id IS NULL AND id > ?
        AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
@@ -419,7 +518,7 @@ app.get('/api/chats', requireAuth, async (req, res) => {
           ...rawLast,
           content: rawLast.deleted_at
             ? 'Message unsent'
-            : rawLast.content || (rawLast.image_data ? '📷 Photo' : ''),
+            : rawLast.content || mediaPreviewLabel(rawLast.media_type || (rawLast.image_data ? 'image' : null), rawLast.media_name),
         }
       : null;
     const unread = (await unreadDmStmt.get(clearedBefore, u.id, meId))?.cnt || 0;
@@ -451,7 +550,7 @@ app.get('/api/chats', requireAuth, async (req, res) => {
   );
 
   const lastGroupMsgStmt = db.prepare(
-    `SELECT m.id, m.sender_id, u.username AS sender_username, m.content, m.image_data, m.deleted_at, m.created_at
+    `SELECT m.id, m.sender_id, u.username AS sender_username, m.content, m.image_data, m.media_type, m.media_name, m.deleted_at, m.created_at
      FROM messages m
      JOIN users u ON u.id = m.sender_id
      WHERE m.group_id = ?
@@ -466,7 +565,7 @@ app.get('/api/chats', requireAuth, async (req, res) => {
           ...rawLast,
           content: rawLast.deleted_at
             ? 'Message unsent'
-            : rawLast.content || (rawLast.image_data ? '📷 Photo' : ''),
+            : rawLast.content || mediaPreviewLabel(rawLast.media_type || (rawLast.image_data ? 'image' : null), rawLast.media_name),
         }
       : null;
     return {
@@ -522,6 +621,9 @@ app.get('/api/messages/dm/:friendId', requireAuth, async (req, res) => {
               u.username AS sender_username,
               u.avatar_color AS sender_avatar_color,
               rm.content AS reply_content,
+              rm.image_data AS reply_image_data,
+              rm.media_type AS reply_media_type,
+              rm.media_name AS reply_media_name,
               rm.deleted_at AS reply_deleted_at,
               ru.username AS reply_sender_username
        FROM messages m
@@ -549,11 +651,9 @@ app.post('/api/messages/dm/:friendId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const friendId = Number(req.params.friendId);
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-  const imageData =
-    typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
-      ? req.body.imageData
-      : null;
-  if (!Number.isInteger(friendId) || friendId <= 0 || (!content && !imageData) || content.length > 4000) {
+  const media = parseMediaAttachment(req.body);
+  if (media.error) return res.status(media.status).json({ error: media.error });
+  if (!Number.isInteger(friendId) || friendId <= 0 || (!content && !media.data) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
   const receiver = await db.prepare('SELECT id FROM users WHERE id = ?').get(friendId);
@@ -570,10 +670,10 @@ app.post('/api/messages/dm/:friendId', requireAuth, async (req, res) => {
   const ts = Date.now();
   const info = await db
     .prepare(
-      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
-       VALUES (?, ?, NULL, ?, ?, ?, ?)`
+      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, media_type, media_name, reply_to_id, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`
     )
-    .run(meId, friendId, content, imageData, replyToId, ts);
+    .run(meId, friendId, content, media.data, media.type, media.name, replyToId, ts);
 
   const saved = await getMessageById(Number(info.lastInsertRowid), meId);
   if (friendId !== meId) {
@@ -693,6 +793,9 @@ app.get('/api/messages/group/:groupId', requireAuth, async (req, res) => {
               u.username AS sender_username,
               u.avatar_color AS sender_avatar_color,
               rm.content AS reply_content,
+              rm.image_data AS reply_image_data,
+              rm.media_type AS reply_media_type,
+              rm.media_name AS reply_media_name,
               rm.deleted_at AS reply_deleted_at,
               ru.username AS reply_sender_username
        FROM messages m
@@ -718,11 +821,9 @@ app.post('/api/messages/group/:groupId', requireAuth, async (req, res) => {
   const meId = req.user.id;
   const groupId = Number(req.params.groupId);
   const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-  const imageData =
-    typeof req.body?.imageData === 'string' && req.body.imageData.startsWith('data:image/')
-      ? req.body.imageData
-      : null;
-  if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
+  const media = parseMediaAttachment(req.body);
+  if (media.error) return res.status(media.status).json({ error: media.error });
+  if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !media.data) || content.length > 4000) {
     return res.status(400).json({ error: 'Invalid message.' });
   }
   const isMember = await db
@@ -734,10 +835,10 @@ app.post('/api/messages/group/:groupId', requireAuth, async (req, res) => {
   const ts = Date.now();
   const info = await db
     .prepare(
-      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
-       VALUES (?, NULL, ?, ?, ?, ?, ?)`
+      `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, media_type, media_name, reply_to_id, created_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(meId, groupId, content, imageData, replyToId, ts);
+    .run(meId, groupId, content, media.data, media.type, media.name, replyToId, ts);
 
   const saved = await getMessageById(Number(info.lastInsertRowid), meId);
   const members = await db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId);
@@ -898,6 +999,8 @@ app.get('/api/stories', requireAuth, async (req, res) => {
       text: row.text,
       bg_gradient: row.bg_gradient,
       image_data: row.image_data,
+      media_type: row.media_type || (row.image_data ? 'image' : null),
+      media_name: row.media_name || null,
       song_id: row.song_id || null,
       song_title: row.song_title || null,
       song_start: row.song_start ?? null,
@@ -923,10 +1026,9 @@ app.get('/api/stories', requireAuth, async (req, res) => {
 
 app.post('/api/stories', requireAuth, async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
-  const imageData =
-    typeof req.body?.image_data === 'string' && req.body.image_data.startsWith('data:image/')
-      ? req.body.image_data
-      : null;
+  const media = parseMediaAttachment(req.body);
+  if (media.error) return res.status(media.status).json({ error: media.error });
+  const imageData = media.data;
   const bgGradient =
     typeof req.body?.bg_gradient === 'string' && req.body.bg_gradient.length <= 120
       ? req.body.bg_gradient
@@ -937,7 +1039,7 @@ app.post('/api/stories', requireAuth, async (req, res) => {
   const filterName = typeof req.body?.filter_name === 'string' ? req.body.filter_name.slice(0, 24) : 'normal';
 
   if (!text && !imageData) {
-    return res.status(400).json({ error: 'Add text or a photo to share a story.' });
+    return res.status(400).json({ error: 'Add text, photo, video, audio or a file to share a story.' });
   }
 
   const now = Date.now();
@@ -945,21 +1047,25 @@ app.post('/api/stories', requireAuth, async (req, res) => {
   const expiresAt = now + 24 * 60 * 60 * 1000;
   const info = await db
     .prepare(
-      `INSERT INTO stories (user_id, text, bg_gradient, image_data, song_id, song_title, song_start, song_end, filter_name, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO stories (user_id, text, bg_gradient, image_data, media_type, media_name, song_id, song_title, song_start, song_end, filter_name, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(req.user.id, text, bgGradient, imageData, songId, songTitle, songStart, songEnd, filterName, now, expiresAt);
+    .run(req.user.id, text, bgGradient, imageData, media.type, media.name, songId, songTitle, songStart, songEnd, filterName, now, expiresAt);
 
   broadcastAll({ type: 'story:new', userId: req.user.id, storyId: Number(info.lastInsertRowid) });
   res.status(201).json({
     id: Number(info.lastInsertRowid),
     story: {
       id: Number(info.lastInsertRowid),
+      media_type: media.type,
+      media_name: media.name,
       song_id: songId,
       song_title: songTitle,
       song_start: songStart,
       song_end: songEnd,
     },
+    media_type: media.type,
+    media_name: media.name,
     song_start: songStart,
     song_end: songEnd,
   });
@@ -1323,7 +1429,7 @@ function requireAdmin(req, res, next) {
 app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
   const rows = await db
     .prepare(
-      `SELECT u.id, u.username, u.created_at, u.last_seen,
+      `SELECT u.id, u.username, u.created_at, u.last_seen, u.is_banned,
               (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id) AS message_count,
               (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id) AS post_count
        FROM users u
@@ -1337,6 +1443,7 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
     last_seen: u.last_seen,
     message_count: Number(u.message_count) || 0,
     post_count: Number(u.post_count) || 0,
+    is_banned: Boolean(u.is_banned),
     is_admin: isAdminUsername(u.username),
   }));
   res.json({ users });
@@ -1354,6 +1461,71 @@ app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
     )
     .all();
   res.json({ reports });
+});
+
+
+// Admin can reset (never view) another user's password. Existing passwords
+// are scrypt-hashed and can never be shown. Resetting deletes all of that
+// user's sessions, so they must sign in again with the temporary password
+// given by the admin. A generated temporary password is returned ONCE to
+// the admin only and is never stored in plaintext or logged.
+async function applyAdminPasswordReset(req, res, password) {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return null;
+  }
+  if (targetId === req.user.id) {
+    res.status(400).json({ error: 'You cannot reset your own password here.' });
+    return null;
+  }
+  const target = await db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return null;
+  }
+  if (isAdminUsername(target.username)) {
+    res.status(400).json({ error: 'The admin account password cannot be reset here.' });
+    return null;
+  }
+  await db
+    .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+    .run(hashPassword(password), targetId);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+  const sockets = onlineSockets.get(targetId);
+  if (sockets) {
+    for (const ws of sockets) {
+      try { ws.close(4001, 'Password reset by admin'); } catch { /* already closed */ }
+    }
+    onlineSockets.delete(targetId);
+  }
+  return target;
+}
+
+function generateTemporaryPassword() {
+  // Unambiguous alphabet (no 0/O, 1/l/I) so Ravi can read it out to a friend.
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const chars = Array.from({ length: 12 }, () => alphabet[crypto.randomInt(alphabet.length)]);
+  return `${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}-${chars.slice(8, 12).join('')}`;
+}
+
+app.post('/api/admin/users/:id/reset-password', requireAuth, requireAdmin, async (req, res) => {
+  const pCheck = validatePassword(req.body?.password ?? req.body?.new_password ?? req.body?.temp_password);
+  if (!pCheck.ok) return res.status(400).json({ error: pCheck.error });
+  const target = await applyAdminPasswordReset(req, res, pCheck.password);
+  if (!target) return undefined;
+  return res.json({ ok: true });
+});
+
+// One-tap help for a friend who forgot their password: the server creates
+// a strong temporary password, saves only its hash, and shows it once to
+// the admin so he can give it to that friend.
+app.post('/api/admin/users/:id/generate-temp-password', requireAuth, requireAdmin, async (req, res) => {
+  const temporaryPassword = generateTemporaryPassword();
+  const target = await applyAdminPasswordReset(req, res, temporaryPassword);
+  if (!target) return undefined;
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({ ok: true, username: target.username, temporary_password: temporaryPassword });
 });
 
 app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
@@ -1452,6 +1624,217 @@ app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) =
   res.json({ ok: true });
 });
 
+// ---------- Admin Power Pack: stats, ban, moderation, announcement ----------
+
+function closeUserSockets(userId, code, reason) {
+  const sockets = onlineSockets.get(userId);
+  if (!sockets) return;
+  for (const ws of sockets) {
+    try { ws.close(code, reason); } catch { /* already closed */ }
+  }
+  onlineSockets.delete(userId);
+}
+
+app.get('/api/admin/stats', requireAuth, requireAdmin, async (req, res) => {
+  const now = Date.now();
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM users) AS total_users,
+         (SELECT COUNT(*) FROM messages) AS total_messages,
+         (SELECT COUNT(*) FROM groups) AS total_groups,
+         (SELECT COUNT(*) FROM posts) AS total_posts,
+         (SELECT COUNT(*) FROM stories WHERE expires_at > ?) AS active_stories,
+         (SELECT COUNT(*) FROM reports) AS total_reports,
+         (SELECT COUNT(*) FROM users WHERE created_at >= ?) AS new_users_last_7_days,
+         (SELECT COUNT(*) FROM users WHERE is_banned = 1) AS banned_users`
+    )
+    .get(now, weekAgo);
+  const stats = {
+    total_users: Number(row.total_users) || 0,
+    total_messages: Number(row.total_messages) || 0,
+    total_groups: Number(row.total_groups) || 0,
+    total_posts: Number(row.total_posts) || 0,
+    active_stories: Number(row.active_stories) || 0,
+    total_reports: Number(row.total_reports) || 0,
+    new_users_last_7_days: Number(row.new_users_last_7_days) || 0,
+    banned_users: Number(row.banned_users) || 0,
+  };
+  res.json({ stats });
+});
+
+// Shared validation for ban/unban targets. Returns target or null (response sent).
+async function adminBanTarget(req, res, action) {
+  const targetId = parsePositiveId(req.params.id);
+  if (!targetId) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return null;
+  }
+  if (targetId === req.user.id) {
+    res.status(400).json({ error: `You cannot ${action} your own account.` });
+    return null;
+  }
+  const target = await db.prepare('SELECT id, username, is_banned FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return null;
+  }
+  if (isAdminUsername(target.username)) {
+    res.status(400).json({ error: `The admin account cannot be ${action === 'ban' ? 'banned' : 'unbanned'}.` });
+    return null;
+  }
+  return target;
+}
+
+// Banning keeps the account (so the same username cannot simply
+// re-register), deletes all sessions and closes live sockets. Login then
+// returns a clear 403 and any old token is invalid via getUserByToken.
+app.post('/api/admin/users/:id/ban', requireAuth, requireAdmin, async (req, res) => {
+  const target = await adminBanTarget(req, res, 'ban');
+  if (!target) return undefined;
+  await db.prepare('UPDATE users SET is_banned = 1 WHERE id = ?').run(target.id);
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+  closeUserSockets(target.id, 4003, 'Account suspended by admin');
+  broadcastAll({ type: 'user:banned', userId: target.id }, req.user.id);
+  return res.json({ ok: true, is_banned: true });
+});
+
+app.post('/api/admin/users/:id/unban', requireAuth, requireAdmin, async (req, res) => {
+  const target = await adminBanTarget(req, res, 'unban');
+  if (!target) return undefined;
+  await db.prepare('UPDATE users SET is_banned = 0 WHERE id = ?').run(target.id);
+  broadcastAll({ type: 'user:unbanned', userId: target.id }, req.user.id);
+  return res.json({ ok: true, is_banned: false });
+});
+
+// Recent feed posts for moderation (never returns the image payload).
+app.get('/api/admin/posts', requireAuth, requireAdmin, async (req, res) => {
+  const rows = await db
+    .prepare(
+      `SELECT p.id, p.user_id, p.caption, p.created_at,
+              (p.image_data IS NOT NULL) AS has_media,
+              u.username AS author_username
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       ORDER BY p.created_at DESC, p.id DESC
+       LIMIT 50`
+    )
+    .all();
+  res.json({
+    posts: rows.map((r) => ({
+      id: r.id,
+      user_id: r.user_id,
+      author_username: r.author_username,
+      caption: String(r.caption || '').slice(0, 140),
+      has_media: Boolean(r.has_media),
+      created_at: r.created_at,
+    })),
+  });
+});
+
+app.delete('/api/admin/posts/:id', requireAuth, requireAdmin, async (req, res) => {
+  const postId = parsePositiveId(req.params.id);
+  if (!postId) return res.status(400).json({ error: 'Invalid post ID.' });
+  const post = await db.prepare('SELECT id, user_id FROM posts WHERE id = ?').get(postId);
+  if (!post) return res.status(404).json({ error: 'Post not found.' });
+  await db.prepare('DELETE FROM post_likes WHERE post_id = ?').run(postId);
+  await db.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').run(postId);
+  await db.prepare('DELETE FROM post_comments WHERE post_id = ?').run(postId);
+  await db
+    .prepare("DELETE FROM reports WHERE target_type = 'post' AND target_id = ?")
+    .run(postId);
+  await db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+  broadcastAll({ type: 'post:deleted', postId, userId: post.user_id });
+  return res.json({ ok: true });
+});
+
+// Recent active stories for moderation (never returns the media payload).
+app.get('/api/admin/stories', requireAuth, requireAdmin, async (req, res) => {
+  const rows = await db
+    .prepare(
+      `SELECT s.id, s.user_id, s.text, s.media_type, s.media_name,
+              s.created_at, s.expires_at,
+              (s.image_data IS NOT NULL) AS has_media,
+              u.username AS author_username
+       FROM stories s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.expires_at > ?
+       ORDER BY s.created_at DESC, s.id DESC
+       LIMIT 50`
+    )
+    .all(Date.now());
+  res.json({
+    stories: rows.map((r) => ({
+      id: r.id,
+      user_id: r.user_id,
+      author_username: r.author_username,
+      text: String(r.text || '').slice(0, 140),
+      media_type: r.media_type || (r.has_media ? 'image' : null),
+      media_name: r.media_name || null,
+      has_media: Boolean(r.has_media),
+      created_at: r.created_at,
+      expires_at: r.expires_at,
+    })),
+  });
+});
+
+app.delete('/api/admin/stories/:id', requireAuth, requireAdmin, async (req, res) => {
+  const storyId = parsePositiveId(req.params.id);
+  if (!storyId) return res.status(400).json({ error: 'Invalid story ID.' });
+  const story = await db.prepare('SELECT id, user_id FROM stories WHERE id = ?').get(storyId);
+  if (!story) return res.status(404).json({ error: 'Story not found.' });
+  await db.prepare('DELETE FROM story_views WHERE story_id = ?').run(storyId);
+  await db.prepare('DELETE FROM stories WHERE id = ?').run(storyId);
+  broadcastAll({ type: 'story:deleted', storyId, userId: story.user_id });
+  return res.json({ ok: true });
+});
+
+// Dismiss (delete) a report once the admin has handled it.
+app.delete('/api/admin/reports/:id', requireAuth, requireAdmin, async (req, res) => {
+  const reportId = parsePositiveId(req.params.id);
+  if (!reportId) return res.status(400).json({ error: 'Invalid report ID.' });
+  const info = await db.prepare('DELETE FROM reports WHERE id = ?').run(reportId);
+  if (!info.changes) return res.status(404).json({ error: 'Report not found.' });
+  return res.json({ ok: true });
+});
+
+// Announcement banner shown to every signed-in user until dismissed.
+app.get('/api/announcement', requireAuth, async (req, res) => {
+  const row = await db
+    .prepare("SELECT value, updated_at FROM settings WHERE key = 'announcement'")
+    .get();
+  res.json({
+    announcement: row?.value || null,
+    updated_at: row?.updated_at || null,
+  });
+});
+
+app.put('/api/admin/announcement', requireAuth, requireAdmin, async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  if (!text) {
+    return res.status(400).json({ error: 'Announcement text cannot be empty.' });
+  }
+  if (text.length > 300) {
+    return res.status(400).json({ error: 'Announcement must be 300 characters or less.' });
+  }
+  const now = Date.now();
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('announcement', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    )
+    .run(text, now);
+  broadcastAll({ type: 'announcement:updated', announcement: text, updated_at: now });
+  return res.json({ ok: true, announcement: text, updated_at: now });
+});
+
+app.delete('/api/admin/announcement', requireAuth, requireAdmin, async (req, res) => {
+  await db.prepare("DELETE FROM settings WHERE key = 'announcement'").run();
+  broadcastAll({ type: 'announcement:updated', announcement: null, updated_at: null });
+  return res.json({ ok: true, announcement: null });
+});
+
 app.get('/api/music/search', requireAuth, async (req, res) => {
   const q = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : 'swaminarayan';
   try {
@@ -1476,15 +1859,18 @@ app.get('/api/music/search', requireAuth, async (req, res) => {
 // Return JSON errors (never an HTML stack page) and keep the server alive.
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {
-  console.error('Request error:', err);
   if (res.headersSent) return;
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    return res.status(413).json({ error: 'File is too large. Maximum size is 4 MB.' });
+  }
+  console.error('Request error:', err);
   res.status(err.status || 500).json({ error: 'Server error. Please try again.' });
 });
 
 // --- HTTP + WebSocket Server ---
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 * 1024 });
 
 // Keep WebSocket connections alive behind cloud proxies (Render)
 const wsHeartbeat = setInterval(() => {
@@ -1552,11 +1938,12 @@ wss.on('connection', async (ws, req) => {
     if (msg.type === 'dm:send') {
       const receiverId = Number(msg.receiverId);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
-      const imageData =
-        typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
-          ? msg.imageData
-          : null;
-      if (!Number.isInteger(receiverId) || receiverId <= 0 || (!content && !imageData) || content.length > 4000) {
+      const media = parseMediaAttachment(msg);
+      if (media.error) {
+        ws.send(JSON.stringify({ type: 'message:error', clientTempId: msg.clientTempId || null, error: media.error }));
+        return;
+      }
+      if (!Number.isInteger(receiverId) || receiverId <= 0 || (!content && !media.data) || content.length > 4000) {
         return;
       }
       const receiver = await db.prepare('SELECT id FROM users WHERE id = ?').get(receiverId);
@@ -1580,10 +1967,10 @@ wss.on('connection', async (ws, req) => {
       const ts = Date.now();
       const info = await db
         .prepare(
-          `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
-           VALUES (?, ?, NULL, ?, ?, ?, ?)`
+          `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, media_type, media_name, reply_to_id, created_at)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`
         )
-        .run(userId, receiverId, content, imageData, replyToId, ts);
+        .run(userId, receiverId, content, media.data, media.type, media.name, replyToId, ts);
 
       const saved = await getMessageById(Number(info.lastInsertRowid), userId);
       sendToUser(userId, { type: 'dm:new', message: saved, clientTempId: msg.clientTempId || null });
@@ -1617,11 +2004,12 @@ wss.on('connection', async (ws, req) => {
     } else if (msg.type === 'group:send') {
       const groupId = Number(msg.groupId);
       const content = typeof msg.content === 'string' ? msg.content.trim() : '';
-      const imageData =
-        typeof msg.imageData === 'string' && msg.imageData.startsWith('data:image/')
-          ? msg.imageData
-          : null;
-      if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !imageData) || content.length > 4000) {
+      const media = parseMediaAttachment(msg);
+      if (media.error) {
+        ws.send(JSON.stringify({ type: 'message:error', clientTempId: msg.clientTempId || null, error: media.error }));
+        return;
+      }
+      if (!Number.isInteger(groupId) || groupId <= 0 || (!content && !media.data) || content.length > 4000) {
         return;
       }
       const isMember = await db
@@ -1633,10 +2021,10 @@ wss.on('connection', async (ws, req) => {
       const ts = Date.now();
       const info = await db
         .prepare(
-          `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, reply_to_id, created_at)
-           VALUES (?, NULL, ?, ?, ?, ?, ?)`
+          `INSERT INTO messages (sender_id, receiver_id, group_id, content, image_data, media_type, media_name, reply_to_id, created_at)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(userId, groupId, content, imageData, replyToId, ts);
+        .run(userId, groupId, content, media.data, media.type, media.name, replyToId, ts);
 
       const saved = await getMessageById(Number(info.lastInsertRowid), userId);
       const members = await db
@@ -1721,7 +2109,7 @@ wss.on('connection', async (ws, req) => {
       if (!m || m.deleted_at) return;
 
       const deletedAt = Date.now();
-      await db.prepare('UPDATE messages SET content = ?, image_data = NULL, deleted_at = ? WHERE id = ?').run(
+      await db.prepare('UPDATE messages SET content = ?, image_data = NULL, media_type = NULL, media_name = NULL, deleted_at = ? WHERE id = ?').run(
         '',
         deletedAt,
         messageId

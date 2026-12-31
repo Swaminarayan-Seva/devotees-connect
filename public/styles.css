@@ -3193,3 +3193,97 @@ body {
   color: #dc2626;
   flex-shrink: 0;
 }
+
+
+/* ---------- MEDIA ATTACHMENTS (chat + story) ---------- */
+.chat-media-label { font-size: 0.85rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chat-media-preview-el { max-height: 72px; max-width: 220px; }
+.bubble-video { display: block; max-width: 300px; width: 100%; max-height: 320px; border-radius: 8px; margin-bottom: 5px; background: #000; }
+.bubble-audio, .story-media-audio { display: flex; flex-direction: column; gap: 4px; margin-bottom: 5px; }
+.bubble-audio audio, .story-media-audio audio { max-width: 280px; width: 100%; }
+.bubble-file, .story-media-file {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 5px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-panel-alt);
+  color: var(--text-primary); text-decoration: none; max-width: 300px;
+}
+.media-file-name { font-weight: 600; font-size: 0.88rem; overflow-wrap: anywhere; }
+.media-file-hint { font-size: 0.74rem; color: var(--text-secondary); margin-left: auto; white-space: nowrap; }
+.story-viewer-media, .story-media-preview {
+  position: relative; z-index: 5; display: grid; place-items: center; width: 100%; padding: 16px;
+}
+.story-media-preview { position: absolute; inset: 0; z-index: 1; }
+.story-media-video { max-width: 100%; max-height: 72vh; width: 100%; border-radius: 12px; background: #000; }
+.story-media-audio, .story-media-file { background: rgba(0,0,0,0.55); color: #fff; border-radius: 14px; padding: 14px; }
+.story-media-file { border-color: rgba(255,255,255,0.25); }
+.admin-row-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; }
+
+/* ---------- ADMIN POWER PACK + ANNOUNCEMENT ---------- */
+.announcement-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(680px, calc(100vw - 24px));
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow);
+  font-size: 0.9rem;
+}
+.announcement-text { overflow-wrap: anywhere; }
+.announcement-dismiss {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.9rem;
+  padding: 2px 4px;
+}
+.admin-body section { margin-bottom: 18px; }
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+}
+.admin-stat {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel-alt);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.admin-stat-value { font-size: 1.25rem; font-weight: 700; }
+.admin-stat-label { font-size: 0.75rem; color: var(--text-secondary); }
+.admin-announcement-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+  padding: 10px 12px;
+  font: inherit;
+  resize: vertical;
+}
+.admin-announcement-actions { display: flex; gap: 8px; margin-top: 8px; }
+.admin-banned-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.15);
+  color: #dc2626;
+  font-size: 0.72rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.admin-ban-btn { color: #dc2626; }

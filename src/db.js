@@ -62,7 +62,14 @@ function initDb() {
     avatar_color TEXT NOT NULL,
     bio TEXT NOT NULL DEFAULT 'Jay Swaminarayan! Happy to connect.',
     last_seen INTEGER NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    is_banned INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_at INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS sessions (
@@ -93,6 +100,8 @@ function initDb() {
     group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE,
     content TEXT NOT NULL,
     image_data TEXT,
+    media_type TEXT,
+    media_name TEXT,
     reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
     created_at INTEGER NOT NULL,
     read_at INTEGER,
@@ -118,6 +127,8 @@ function initDb() {
     text TEXT NOT NULL DEFAULT '',
     bg_gradient TEXT NOT NULL DEFAULT 'linear-gradient(135deg, #007a64, #00a884)',
     image_data TEXT,
+    media_type TEXT,
+    media_name TEXT,
     song_id TEXT,
     song_title TEXT,
     song_start REAL,
@@ -208,6 +219,10 @@ function initDb() {
       // Safe migrations for existing databases
       const migrations = [
         ['messages', 'image_data', 'ALTER TABLE messages ADD COLUMN image_data TEXT'],
+        ['messages', 'media_type', 'ALTER TABLE messages ADD COLUMN media_type TEXT'],
+        ['messages', 'media_name', 'ALTER TABLE messages ADD COLUMN media_name TEXT'],
+        ['stories', 'media_type', 'ALTER TABLE stories ADD COLUMN media_type TEXT'],
+        ['stories', 'media_name', 'ALTER TABLE stories ADD COLUMN media_name TEXT'],
         ['messages', 'deleted_at', 'ALTER TABLE messages ADD COLUMN deleted_at INTEGER'],
         ['stories', 'song_id', 'ALTER TABLE stories ADD COLUMN song_id TEXT'],
         ['stories', 'song_title', 'ALTER TABLE stories ADD COLUMN song_title TEXT'],
@@ -220,6 +235,7 @@ function initDb() {
         ['posts', 'song_end', 'ALTER TABLE posts ADD COLUMN song_end REAL'],
         ['posts', 'filter_name', "ALTER TABLE posts ADD COLUMN filter_name TEXT NOT NULL DEFAULT 'normal'"],
         ['users', 'avatar_data', 'ALTER TABLE users ADD COLUMN avatar_data TEXT'],
+        ['users', 'is_banned', 'ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0'],
       ];
       const colsByTable = {};
       for (const [table, column, sql] of migrations) {

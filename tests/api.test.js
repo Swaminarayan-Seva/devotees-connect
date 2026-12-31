@@ -11,8 +11,8 @@ let wsUrl = '';
 
 async function cleanTestUsers() {
   await db.exec(`
-    DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle');
-    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Heidi');
+    DELETE FROM groups WHERE name IN ('Friends Lounge', 'Test Circle', 'Media Circle');
+    DELETE FROM users WHERE username IN ('Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Heidi', 'Ivan', 'Judy', 'Karl', 'Lena', 'Mona', 'Nina', 'Omar');
   `);
 }
 
@@ -620,3 +620,456 @@ test('expired stories are cleaned up from the database', async () => {
   const freshItems = after.data.stories.flatMap((bucket) => bucket.items);
   assert.ok(freshItems.some((item) => item.id === fresh.data.id));
 });
+
+
+test('admin password reset (never password viewing)', async () => {
+  const ivan = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Ivan', password: 'ivanpass99' }),
+  });
+  assert.equal(ivan.status, 201);
+  const judy = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Judy', password: 'judypass99' }),
+  });
+  assert.equal(judy.status, 201);
+
+  process.env.ADMIN_USERNAME = 'Ivan';
+  try {
+    // Non-admin cannot reset.
+    const nonAdmin = await apiJson(`/api/admin/users/${ivan.data.user.id}/reset-password`, judy.data.token, {
+      method: 'POST',
+      body: JSON.stringify({ password: 'newpassword1' }),
+    });
+    assert.equal(nonAdmin.status, 403);
+    // Short temporary password rejected.
+    const short = await apiJson(`/api/admin/users/${judy.data.user.id}/reset-password`, ivan.data.token, {
+      method: 'POST',
+      body: JSON.stringify({ password: 'short' }),
+    });
+    assert.equal(short.status, 400);
+    // Self/admin reset rejected.
+    const self = await apiJson(`/api/admin/users/${ivan.data.user.id}/reset-password`, ivan.data.token, {
+      method: 'POST',
+      body: JSON.stringify({ password: 'newpassword1' }),
+    });
+    assert.equal(self.status, 400);
+    // Admin users list never exposes password material.
+    const users = await apiJson('/api/admin/users', ivan.data.token);
+    assert.equal(users.status, 200);
+    for (const u of users.data.users) {
+      assert.ok(!('password' in u) && !('password_hash' in u));
+    }
+    // Successful reset: no password in response.
+    const reset = await apiJson(`/api/admin/users/${judy.data.user.id}/reset-password`, ivan.data.token, {
+      method: 'POST',
+      body: JSON.stringify({ password: 'tempjudy123' }),
+    });
+    assert.equal(reset.status, 200);
+    assert.ok(!JSON.stringify(reset.data).includes('tempjudy123'));
+  } finally {
+    delete process.env.ADMIN_USERNAME;
+  }
+
+  // Old token/session invalid, old password fails, new password works.
+  assert.equal((await apiJson('/api/me', judy.data.token)).status, 401);
+  const oldLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Judy', password: 'judypass99' }),
+  });
+  assert.equal(oldLogin.status, 401);
+  const newLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Judy', password: 'tempjudy123' }),
+  });
+  assert.equal(newLogin.status, 200);
+
+  // Generate-temp-password: admin-only, shown once, old password stops.
+  process.env.ADMIN_USERNAME = 'Ivan';
+  let generated;
+  try {
+    const nonAdminGen = await apiJson(`/api/admin/users/${judy.data.user.id}/generate-temp-password`, newLogin.data.token, {
+      method: 'POST',
+    });
+    assert.equal(nonAdminGen.status, 403);
+    const selfGen = await apiJson(`/api/admin/users/${ivan.data.user.id}/generate-temp-password`, ivan.data.token, {
+      method: 'POST',
+    });
+    assert.equal(selfGen.status, 400);
+    const gen = await apiJson(`/api/admin/users/${judy.data.user.id}/generate-temp-password`, ivan.data.token, {
+      method: 'POST',
+    });
+    assert.equal(gen.status, 200);
+    generated = gen.data.temporary_password;
+    assert.equal(typeof generated, 'string');
+    assert.ok(generated.length >= 12);
+    // Admin users list still contains no password material, generated or not.
+    const usersAfter = await apiJson('/api/admin/users', ivan.data.token);
+    assert.equal(usersAfter.status, 200);
+    assert.ok(!JSON.stringify(usersAfter.data).includes(generated));
+    for (const u of usersAfter.data.users) {
+      assert.ok(!('password' in u) && !('password_hash' in u) && !('temporary_password' in u));
+    }
+  } finally {
+    delete process.env.ADMIN_USERNAME;
+  }
+  // Previous temporary password and session no longer work; generated one does.
+  assert.equal((await apiJson('/api/me', newLogin.data.token)).status, 401);
+  const prevLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Judy', password: 'tempjudy123' }),
+  });
+  assert.equal(prevLogin.status, 401);
+  const genLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Judy', password: generated }),
+  });
+  assert.equal(genLogin.status, 200);
+});
+
+test('all common media in chat and story, dangerous and oversized blocked', async () => {
+  const karl = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Karl', password: 'karlpass99' }),
+  });
+  assert.equal(karl.status, 201);
+  const lena = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Lena', password: 'lenapass99' }),
+  });
+  assert.equal(lena.status, 201);
+  const kToken = karl.data.token;
+  const lToken = lena.data.token;
+  const tiny = Buffer.from('devotees-connect-media-test').toString('base64');
+
+  // Old image-only DM still works and is typed as image.
+  const imgDm = await apiJson(`/api/messages/dm/${lena.data.user.id}`, kToken, {
+    method: 'POST',
+    body: JSON.stringify({ content: '', imageData: 'data:image/jpeg;base64,/9j/2Q==', replyToId: null }),
+  });
+  assert.equal(imgDm.status, 201);
+  assert.equal(imgDm.data.message.media_type, 'image');
+
+  // REST DM video with name; history + chat preview carry media fields.
+  const videoDm = await apiJson(`/api/messages/dm/${lena.data.user.id}`, kToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      content: 'kirtan clip',
+      mediaData: `data:video/mp4;base64,${tiny}`,
+      mediaType: 'video',
+      mediaName: 'kirtan.mp4',
+      replyToId: null,
+    }),
+  });
+  assert.equal(videoDm.status, 201);
+  assert.equal(videoDm.data.message.media_type, 'video');
+  assert.equal(videoDm.data.message.media_name, 'kirtan.mp4');
+  const dmHistory = await apiJson(`/api/messages/dm/${karl.data.user.id}`, lToken);
+  const histVideo = dmHistory.data.messages.find((m) => m.id === videoDm.data.message.id);
+  assert.ok(histVideo);
+  assert.equal(histVideo.media_type, 'video');
+  assert.equal(histVideo.media_name, 'kirtan.mp4');
+  const chats = await apiJson('/api/chats', lToken);
+  const karlChat = chats.data.friends.find((f) => f.id === karl.data.user.id);
+  assert.ok(karlChat.last_message.content.includes('kirtan clip'));
+
+  // WS DM audio.
+  const wsKarl = await connectWs(kToken);
+  const wsLena = await connectWs(lToken);
+  const audioEvP = waitForEvent(wsLena, 'dm:new');
+  wsKarl.send(JSON.stringify({
+    type: 'dm:send',
+    receiverId: lena.data.user.id,
+    content: '',
+    mediaData: `data:audio/mpeg;base64,${tiny}`,
+    mediaType: 'audio',
+    mediaName: 'dhun.mp3',
+    replyToId: null,
+    clientTempId: 'media-audio-1',
+  }));
+  const audioEv = await audioEvP;
+  assert.equal(audioEv.message.media_type, 'audio');
+  assert.equal(audioEv.message.media_name, 'dhun.mp3');
+  const chatsAfterAudio = await apiJson('/api/chats', lToken);
+  const karlChatAfter = chatsAfterAudio.data.friends.find((f) => f.id === karl.data.user.id);
+  assert.equal(karlChatAfter.last_message.content, '🎵 Audio');
+  assert.equal(karlChatAfter.last_message.media_type, 'audio');
+
+  // WS blocked type returns message:error, nothing stored.
+  const blockedEvP = waitForEvent(wsKarl, 'message:error');
+  wsKarl.send(JSON.stringify({
+    type: 'dm:send',
+    receiverId: lena.data.user.id,
+    content: '',
+    mediaData: `data:text/html;base64,${tiny}`,
+    mediaName: 'evil.html',
+    replyToId: null,
+    clientTempId: 'media-blocked-1',
+  }));
+  assert.match((await blockedEvP).error, /not allowed/i);
+  wsKarl.close();
+  wsLena.close();
+
+  // Group PDF via REST.
+  const group = await apiJson('/api/groups', kToken, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Media Circle', memberIds: [lena.data.user.id] }),
+  });
+  assert.equal(group.status, 201);
+  const pdfGroup = await apiJson(`/api/messages/group/${group.data.group.id}`, kToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      content: '',
+      mediaData: `data:application/pdf;base64,${tiny}`,
+      mediaType: 'pdf',
+      mediaName: 'path.pdf',
+      replyToId: null,
+    }),
+  });
+  assert.equal(pdfGroup.status, 201);
+  assert.equal(pdfGroup.data.message.media_type, 'pdf');
+  assert.equal(pdfGroup.data.message.media_name, 'path.pdf');
+  const groupHistory = await apiJson(`/api/messages/group/${group.data.group.id}`, lToken);
+  assert.equal(groupHistory.data.messages.at(-1).media_type, 'pdf');
+
+  // Story document (docx) + story video; list returns media fields.
+  const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const storyDoc = await apiJson('/api/stories', kToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      text: 'Satsang notes',
+      media_data: `data:${docxMime};base64,${tiny}`,
+      media_type: 'file',
+      media_name: 'notes.docx',
+    }),
+  });
+  assert.equal(storyDoc.status, 201);
+  assert.equal(storyDoc.data.media_type, 'file');
+  assert.equal(storyDoc.data.media_name, 'notes.docx');
+  const stories = await apiJson('/api/stories', lToken);
+  const karlBucket = stories.data.stories.find((b) => b.username === 'Karl');
+  assert.ok(karlBucket);
+  const docItem = karlBucket.items.find((i) => i.id === storyDoc.data.id);
+  assert.equal(docItem.media_type, 'file');
+  assert.equal(docItem.media_name, 'notes.docx');
+
+  // Blocked types in chat and story (html, svg, exe).
+  for (const [mime, name] of [
+    ['text/html', 'x.html'],
+    ['image/svg+xml', 'x.svg'],
+    ['application/x-msdownload', 'x.exe'],
+    ['application/javascript', 'x.js'],
+  ]) {
+    const blocked = await apiJson(`/api/messages/dm/${lena.data.user.id}`, kToken, {
+      method: 'POST',
+      body: JSON.stringify({ content: '', mediaData: `data:${mime};base64,${tiny}`, mediaName: name, replyToId: null }),
+    });
+    assert.equal(blocked.status, 400, mime);
+  }
+  const blockedStory = await apiJson('/api/stories', kToken, {
+    method: 'POST',
+    body: JSON.stringify({ text: '', media_data: `data:image/svg+xml;base64,${tiny}`, media_name: 'x.svg' }),
+  });
+  assert.equal(blockedStory.status, 400);
+
+  // Oversized (>4 MB decoded) rejected with 413.
+  const bigB64 = 'A'.repeat(Math.ceil(((4 * 1024 * 1024 + 1024) * 4) / 3));
+  const oversized = await apiJson(`/api/messages/dm/${lena.data.user.id}`, kToken, {
+    method: 'POST',
+    body: JSON.stringify({ content: '', mediaData: `data:video/mp4;base64,${bigB64}`, mediaName: 'big.mp4', replyToId: null }),
+  });
+  assert.equal(oversized.status, 413);
+  const oversizedStory = await apiJson('/api/stories', kToken, {
+    method: 'POST',
+    body: JSON.stringify({ text: '', media_data: `data:audio/mpeg;base64,${bigB64}`, media_name: 'big.mp3' }),
+  });
+  assert.equal(oversizedStory.status, 413);
+});
+
+test('admin power pack: stats, ban, moderation, reports, announcement', async () => {
+  const mona = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Mona', password: 'monapass99' }),
+  });
+  assert.equal(mona.status, 201);
+  const nina = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Nina', password: 'ninapass99' }),
+  });
+  assert.equal(nina.status, 201);
+  const omar = await apiJson('/api/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Omar', password: 'omarpass99' }),
+  });
+  assert.equal(omar.status, 201);
+  const mToken = mona.data.token;
+  const nToken = nina.data.token;
+  const oToken = omar.data.token;
+
+  // Nina content + Omar interactions/report, for moderation cleanup checks.
+  const ninaPost = await apiJson('/api/posts', nToken, {
+    method: 'POST',
+    body: JSON.stringify({ caption: 'nina post to moderate' }),
+  });
+  assert.equal(ninaPost.status, 201);
+  const postId = ninaPost.data.post.id;
+  assert.equal((await apiJson(`/api/posts/${postId}/like`, oToken, { method: 'POST' })).status, 200);
+  assert.equal((await apiJson(`/api/posts/${postId}/bookmark`, oToken, { method: 'POST' })).status, 200);
+  assert.equal(
+    (await apiJson(`/api/posts/${postId}/comments`, oToken, {
+      method: 'POST',
+      body: JSON.stringify({ content: 'nice post' }),
+    })).status,
+    201
+  );
+  const ninaStory = await apiJson('/api/stories', nToken, {
+    method: 'POST',
+    body: JSON.stringify({ text: 'nina story to moderate' }),
+  });
+  assert.equal(ninaStory.status, 201);
+  const storyId = ninaStory.data.id;
+  assert.equal((await apiJson(`/api/stories/${storyId}/view`, oToken, { method: 'POST' })).status, 200);
+  const report = await apiJson('/api/reports', oToken, {
+    method: 'POST',
+    body: JSON.stringify({ target_type: 'post', target_id: postId, reason: 'moderate this' }),
+  });
+  assert.equal(report.status, 201);
+
+  process.env.ADMIN_USERNAME = 'Mona';
+  try {
+    // Normalize announcement state from any earlier local run.
+    assert.equal((await apiJson('/api/admin/announcement', mToken, { method: 'DELETE' })).status, 200);
+
+    // Non-admin gets 403 on every new admin endpoint.
+    for (const [path, options] of [
+      ['/api/admin/stats', {}],
+      [`/api/admin/users/${nina.data.user.id}/ban`, { method: 'POST' }],
+      [`/api/admin/users/${nina.data.user.id}/unban`, { method: 'POST' }],
+      ['/api/admin/posts', {}],
+      [`/api/admin/posts/${postId}`, { method: 'DELETE' }],
+      ['/api/admin/stories', {}],
+      [`/api/admin/stories/${storyId}`, { method: 'DELETE' }],
+      [`/api/admin/reports/${report.data.id}`, { method: 'DELETE' }],
+      ['/api/admin/announcement', { method: 'PUT', body: JSON.stringify({ text: 'hi' }) }],
+      ['/api/admin/announcement', { method: 'DELETE' }],
+    ]) {
+      assert.equal((await apiJson(path, oToken, options)).status, 403, path);
+    }
+
+    // Dashboard stats.
+    const statsRes = await apiJson('/api/admin/stats', mToken);
+    assert.equal(statsRes.status, 200);
+    const stats = statsRes.data.stats;
+    assert.ok(stats.total_users >= 3);
+    assert.ok(stats.total_posts >= 1);
+    assert.ok(stats.active_stories >= 1);
+    assert.ok(stats.total_reports >= 1);
+    assert.ok(stats.new_users_last_7_days >= 3);
+    assert.equal(typeof stats.total_messages, 'number');
+    assert.equal(typeof stats.total_groups, 'number');
+
+    // Moderation lists show Nina's content without media payloads.
+    const adminPosts = await apiJson('/api/admin/posts', mToken);
+    assert.equal(adminPosts.status, 200);
+    const listedPost = adminPosts.data.posts.find((post) => post.id === postId);
+    assert.ok(listedPost);
+    assert.equal(listedPost.author_username, 'Nina');
+    assert.ok(!('image_data' in listedPost));
+    const adminStories = await apiJson('/api/admin/stories', mToken);
+    assert.equal(adminStories.status, 200);
+    const listedStory = adminStories.data.stories.find((story) => story.id === storyId);
+    assert.ok(listedStory);
+    assert.equal(listedStory.author_username, 'Nina');
+    assert.ok(listedStory.expires_at > Date.now());
+    assert.ok(!('image_data' in listedStory));
+
+    // Dismiss report.
+    assert.equal(
+      (await apiJson(`/api/admin/reports/${report.data.id}`, mToken, { method: 'DELETE' })).status,
+      200
+    );
+    const reportsAfter = await apiJson('/api/admin/reports', mToken);
+    assert.ok(!reportsAfter.data.reports.some((r) => r.id === report.data.id));
+    assert.equal(
+      (await apiJson(`/api/admin/reports/${report.data.id}`, mToken, { method: 'DELETE' })).status,
+      404
+    );
+
+    // Admin deletes another user's post; likes/comments/bookmarks cleaned.
+    assert.equal((await apiJson(`/api/admin/posts/${postId}`, mToken, { method: 'DELETE' })).status, 200);
+    assert.equal(await db.prepare('SELECT id FROM posts WHERE id = ?').get(postId), undefined);
+    for (const table of ['post_likes', 'post_bookmarks', 'post_comments']) {
+      const row = await db.prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE post_id = ?`).get(postId);
+      assert.equal(Number(row.cnt), 0, table);
+    }
+    // Admin deletes another user's story; views cleaned.
+    assert.equal((await apiJson(`/api/admin/stories/${storyId}`, mToken, { method: 'DELETE' })).status, 200);
+    assert.equal(await db.prepare('SELECT id FROM stories WHERE id = ?').get(storyId), undefined);
+    const views = await db.prepare('SELECT COUNT(*) AS cnt FROM story_views WHERE story_id = ?').get(storyId);
+    assert.equal(Number(views.cnt), 0);
+
+    // Announcement: too long rejected, publish, signed-in user reads, clear.
+    assert.equal(
+      (await apiJson('/api/admin/announcement', mToken, {
+        method: 'PUT',
+        body: JSON.stringify({ text: 'x'.repeat(301) }),
+      })).status,
+      400
+    );
+    const published = await apiJson('/api/admin/announcement', mToken, {
+      method: 'PUT',
+      body: JSON.stringify({ text: 'Satsang today at 7 PM. Jay Swaminarayan!' }),
+    });
+    assert.equal(published.status, 200);
+    const seen = await apiJson('/api/announcement', nToken);
+    assert.equal(seen.status, 200);
+    assert.equal(seen.data.announcement, 'Satsang today at 7 PM. Jay Swaminarayan!');
+    assert.equal((await apiJson('/api/admin/announcement', mToken, { method: 'DELETE' })).status, 200);
+    assert.equal((await apiJson('/api/announcement', nToken)).data.announcement, null);
+
+    // Cannot ban self/admin.
+    assert.equal(
+      (await apiJson(`/api/admin/users/${mona.data.user.id}/ban`, mToken, { method: 'POST' })).status,
+      400
+    );
+    // Ban Nina: sessions/token dead, login 403, username cannot re-register.
+    const ban = await apiJson(`/api/admin/users/${nina.data.user.id}/ban`, mToken, { method: 'POST' });
+    assert.equal(ban.status, 200);
+    assert.equal(ban.data.is_banned, true);
+    const usersWhileBanned = await apiJson('/api/admin/users', mToken);
+    assert.equal(usersWhileBanned.data.users.find((u) => u.username === 'Nina').is_banned, true);
+    assert.equal((await apiJson('/api/me', nToken)).status, 401);
+    assert.equal(
+      (await apiJson(`/api/messages/dm/${omar.data.user.id}`, nToken, {
+        method: 'POST',
+        body: JSON.stringify({ content: 'should not send', replyToId: null }),
+      })).status,
+      401
+    );
+    const bannedLogin = await apiJson('/api/login', null, {
+      method: 'POST',
+      body: JSON.stringify({ username: 'Nina', password: 'ninapass99' }),
+    });
+    assert.equal(bannedLogin.status, 403);
+    assert.match(bannedLogin.data.error, /suspended/i);
+    const reRegister = await apiJson('/api/register', null, {
+      method: 'POST',
+      body: JSON.stringify({ username: 'Nina', password: 'anotherpass99' }),
+    });
+    assert.equal(reRegister.status, 409);
+
+    // Unban restores login.
+    const unban = await apiJson(`/api/admin/users/${nina.data.user.id}/unban`, mToken, { method: 'POST' });
+    assert.equal(unban.status, 200);
+    assert.equal(unban.data.is_banned, false);
+  } finally {
+    delete process.env.ADMIN_USERNAME;
+  }
+  const ninaLogin = await apiJson('/api/login', null, {
+    method: 'POST',
+    body: JSON.stringify({ username: 'Nina', password: 'ninapass99' }),
+  });
+  assert.equal(ninaLogin.status, 200);
+  assert.equal((await apiJson('/api/me', ninaLogin.data.token)).status, 200);
+});
+
