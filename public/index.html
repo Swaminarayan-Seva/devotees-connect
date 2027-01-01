@@ -948,6 +948,21 @@
           </button>
         </div>
         <div class="modal-body">
+          <div class="filter-pills" id="music-source-tabs">
+            <button type="button" class="pill active" data-source="full">Full Songs (Archive)</button>
+            <button type="button" class="pill" data-source="itunes">30s Previews (iTunes)</button>
+            <button type="button" class="pill" data-source="upload">Upload MP3 / URL</button>
+          </div>
+          <div id="music-upload-panel" class="music-upload-panel hidden" style="display:flex;flex-direction:column;gap:10px;padding:10px;border:1px solid var(--border);border-radius:12px;background:var(--bg-panel-alt);">
+            <label class="btn-primary btn-sm" style="text-align:center;cursor:pointer;">
+              <input id="music-file-input" type="file" accept="audio/*" hidden />
+              📁 Choose Full Song File (.mp3 / .m4a / .wav, max 3 MB)
+            </label>
+            <form id="music-url-form" style="display:flex;gap:8px;">
+              <input id="music-url-input" type="url" placeholder="Or paste direct .mp3 / audio URL..." style="flex:1;padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg-panel);color:var(--text-primary);" />
+              <button class="btn-secondary btn-sm" type="submit">Use Link</button>
+            </form>
+          </div>
           <form id="music-search-form" class="music-search-form">
             <input
               id="music-search-input"

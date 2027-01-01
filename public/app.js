@@ -170,6 +170,11 @@ const musicPickerModal = document.getElementById('music-picker-modal');
 const musicSearchForm = document.getElementById('music-search-form');
 const musicSearchInput = document.getElementById('music-search-input');
 const musicResultsList = document.getElementById('music-results-list');
+const musicUploadPanel = document.getElementById('music-upload-panel');
+const musicFileInput = document.getElementById('music-file-input');
+const musicUrlForm = document.getElementById('music-url-form');
+const musicUrlInput = document.getElementById('music-url-input');
+let musicSourceMode = 'full';
 const musicTrimPanel = document.getElementById('music-trim-panel');
 const musicTrimTitle = document.getElementById('music-trim-title');
 const musicPlayPauseBtn = document.getElementById('music-playpause-btn');
@@ -1087,7 +1092,11 @@ function selectMusicForTrim(song) {
 async function searchSongs(query) {
   musicResultsList.innerHTML = '<div class="chat-list-empty">Searching songs...</div>';
   try {
-    const data = await api(`/api/music/search?q=${encodeURIComponent(query)}`);
+    const endpoint =
+      musicSourceMode === 'full'
+        ? `/api/music/search-full?q=${encodeURIComponent(query)}`
+        : `/api/music/search?q=${encodeURIComponent(query)}`;
+    const data = await api(endpoint);
     const songs = data.songs || [];
     const fallback = (window.SONGS_LIBRARY || []).map((s) => ({
       id: s.id,
@@ -1260,6 +1269,48 @@ musicSearchForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const q = musicSearchInput.value.trim();
   if (q) searchSongs(q);
+});
+
+document.querySelectorAll('#music-source-tabs .pill').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('#music-source-tabs .pill').forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    musicSourceMode = tab.dataset.source;
+    const isUpload = musicSourceMode === 'upload';
+    musicUploadPanel.classList.toggle('hidden', !isUpload);
+    musicSearchForm.classList.toggle('hidden', isUpload);
+    document.getElementById('music-quick-tags').classList.toggle('hidden', isUpload);
+    musicResultsList.classList.toggle('hidden', isUpload);
+    if (!isUpload) {
+      searchSongs(musicSearchInput.value.trim() || 'swaminarayan bhajan');
+    }
+  });
+});
+
+musicFileInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (file.size > 3 * 1024 * 1024) {
+    alert('Audio file is too large (max 3 MB).');
+    e.target.value = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = reader.result;
+    const title = file.name.replace(/\.[^.]+$/, '');
+    selectMusicForTrim({ id: dataUrl, title, artist: 'Uploaded Full Song' });
+  };
+  reader.readAsDataURL(file);
+  e.target.value = '';
+});
+
+musicUrlForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const url = musicUrlInput.value.trim();
+  if (!url) return;
+  selectMusicForTrim({ id: url, title: 'Custom Audio Track', artist: 'Direct Link' });
+  musicUrlInput.value = '';
 });
 
 document.querySelectorAll('#music-quick-tags .pill').forEach((pill) => {

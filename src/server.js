@@ -1024,6 +1024,14 @@ app.get('/api/stories', requireAuth, async (req, res) => {
   res.json({ stories: list });
 });
 
+function normalizeSongId(raw) {
+  if (typeof raw !== 'string' || !raw) return null;
+  if (raw.startsWith('data:audio/')) {
+    return raw.length <= 4 * 1024 * 1024 ? raw : null;
+  }
+  return raw.slice(0, 500);
+}
+
 app.post('/api/stories', requireAuth, async (req, res) => {
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 280) : '';
   const media = parseMediaAttachment(req.body);
@@ -1033,7 +1041,7 @@ app.post('/api/stories', requireAuth, async (req, res) => {
     typeof req.body?.bg_gradient === 'string' && req.body.bg_gradient.length <= 120
       ? req.body.bg_gradient
       : 'linear-gradient(135deg, #007a64, #00a884)';
-  const songId = typeof req.body?.song_id === 'string' && req.body.song_id ? req.body.song_id.slice(0, 500) : null;
+  const songId = normalizeSongId(req.body?.song_id);
   const songTitle = typeof req.body?.song_title === 'string' ? req.body.song_title.slice(0, 140) : null;
   const { songStart, songEnd } = parseSongTrim(req.body, songId);
   const filterName = typeof req.body?.filter_name === 'string' ? req.body.filter_name.slice(0, 24) : 'normal';
@@ -1159,7 +1167,7 @@ app.post('/api/posts', requireAuth, async (req, res) => {
     typeof req.body?.image_data === 'string' && req.body.image_data.startsWith('data:image/')
       ? req.body.image_data
       : null;
-  const songId = typeof req.body?.song_id === 'string' && req.body.song_id ? req.body.song_id.slice(0, 500) : null;
+  const songId = normalizeSongId(req.body?.song_id);
   const songTitle = typeof req.body?.song_title === 'string' ? req.body.song_title.slice(0, 140) : null;
   const { songStart, songEnd } = parseSongTrim(req.body, songId);
   const filterName = typeof req.body?.filter_name === 'string' ? req.body.filter_name.slice(0, 24) : 'normal';
@@ -1833,6 +1841,48 @@ app.delete('/api/admin/announcement', requireAuth, requireAdmin, async (req, res
   await db.prepare("DELETE FROM settings WHERE key = 'announcement'").run();
   broadcastAll({ type: 'announcement:updated', announcement: null, updated_at: null });
   return res.json({ ok: true, announcement: null });
+});
+
+app.get('/api/music/search-full', requireAuth, async (req, res) => {
+  const q = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : 'swaminarayan';
+  try {
+    const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+      `${q} AND mediatype:audio`
+    )}&fl[]=identifier&fl[]=title&fl[]=creator&rows=10&output=json`;
+    const sr = await fetch(searchUrl);
+    const sdata = await sr.json();
+    const docs = sdata?.response?.docs || [];
+
+    const resolved = await Promise.all(
+      docs.map(async (doc) => {
+        try {
+          const mr = await fetch(`https://archive.org/metadata/${encodeURIComponent(doc.identifier)}/files`);
+          const mdata = await mr.json();
+          const files = mdata?.result || [];
+          const audioFile =
+            files.find((f) => /\.(mp3|m4a|ogg)$/i.test(f.name || '') && f.source === 'original') ||
+            files.find((f) => /\.(mp3|m4a|ogg)$/i.test(f.name || ''));
+          if (!audioFile) return null;
+          const fileUrl = `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(
+            audioFile.name
+          )}`;
+          return {
+            id: fileUrl,
+            title: doc.title || audioFile.name,
+            artist: doc.creator || 'Internet Archive (Full Song)',
+            artwork: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
+            previewUrl: fileUrl,
+            full: true,
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
+    res.json({ songs: resolved.filter(Boolean) });
+  } catch {
+    res.json({ songs: [] });
+  }
 });
 
 app.get('/api/music/search', requireAuth, async (req, res) => {
