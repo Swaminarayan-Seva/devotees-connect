@@ -189,7 +189,11 @@ class MusicPlayer {
     this.playing = true;
     this.startStateTimer();
 
-    if (songIdOrUrl.startsWith('http://') || songIdOrUrl.startsWith('https://')) {
+    if (
+      songIdOrUrl.startsWith('http://') ||
+      songIdOrUrl.startsWith('https://') ||
+      songIdOrUrl.startsWith('data:audio/')
+    ) {
       const audio = new Audio(songIdOrUrl);
       audio.loop = false;
       audio.volume = 0.85;
@@ -232,6 +236,13 @@ class MusicPlayer {
         this.emitState();
       });
       audio.addEventListener('seeked', () => this.emitState());
+      audio.addEventListener('canplay', () => {
+        started = true;
+        if (this.loadTimer) {
+          clearTimeout(this.loadTimer);
+          this.loadTimer = null;
+        }
+      });
       audio.addEventListener('playing', () => {
         started = true;
         this.playing = true;
@@ -261,10 +272,10 @@ class MusicPlayer {
       audio.addEventListener('error', fallbackToSynth);
 
       seekToTrimStart();
-      // If external audio doesn't start playing within 1.8s (codec/network), fall back to synth.
+      // Allow up to 8s for full-length Archive.org redirects/buffering before falling back to synth.
       this.loadTimer = setTimeout(() => {
         if (!started && this.playing) fallbackToSynth();
-      }, 1800);
+      }, 8000);
 
       const p = audio.play();
       if (p && typeof p.catch === 'function') {

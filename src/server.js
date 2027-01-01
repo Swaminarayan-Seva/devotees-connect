@@ -1860,6 +1860,7 @@ app.get('/api/music/search-full', requireAuth, async (req, res) => {
           const mdata = await mr.json();
           const files = mdata?.result || [];
           const audioFile =
+            files.find((f) => /\.mp3$/i.test(f.name || '') && (!f.size || Number(f.size) < 25 * 1024 * 1024)) ||
             files.find((f) => /\.(mp3|m4a|ogg)$/i.test(f.name || '') && f.source === 'original') ||
             files.find((f) => /\.(mp3|m4a|ogg)$/i.test(f.name || ''));
           if (!audioFile) return null;
