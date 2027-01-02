@@ -329,16 +329,18 @@ class MusicPlayer {
     if (!host) {
       host = document.createElement('div');
       host.id = 'yt-audio-host';
-      host.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:200px;height:200px;opacity:0.01;pointer-events:none;';
       document.body.appendChild(host);
     }
+    host.style.cssText =
+      'position:fixed;bottom:16px;right:16px;width:210px;height:118px;z-index:95;border-radius:12px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.2);background:#000;display:block;';
 
     await this.ensureYouTubeApi();
     if (this.currentSongId !== fullSongId) return;
 
     if (this.ytPlayer && this.ytReady) {
       this.ytPlayer.loadVideoById({ videoId, startSeconds: this.trimStart || 0 });
-      this.ytPlayer.setVolume(85);
+      this.ytPlayer.unMute();
+      this.ytPlayer.setVolume(90);
       this.ytPlayer.playVideo();
       this.emitState();
       return;
@@ -347,23 +349,26 @@ class MusicPlayer {
     host.innerHTML = '<div id="yt-audio-iframe"></div>';
     this.ytReady = false;
     this.ytPlayer = new window.YT.Player('yt-audio-iframe', {
-      height: '200',
-      width: '200',
+      height: '118',
+      width: '210',
       videoId,
       playerVars: {
         autoplay: 1,
-        controls: 0,
+        controls: 1,
         disablekb: 1,
         fs: 0,
         modestbranding: 1,
         playsinline: 1,
+        enablejsapi: 1,
+        origin: window.location.origin,
         start: Math.floor(this.trimStart || 0),
       },
       events: {
         onReady: (ev) => {
           this.ytReady = true;
           if (this.currentSongId !== fullSongId) return;
-          ev.target.setVolume(85);
+          ev.target.unMute();
+          ev.target.setVolume(90);
           if (this.trimStart > 0) ev.target.seekTo(this.trimStart, true);
           ev.target.playVideo();
           this.emitState();
@@ -505,6 +510,8 @@ class MusicPlayer {
         // ignore
       }
     }
+    const ytHost = document.getElementById('yt-audio-host');
+    if (ytHost) ytHost.style.display = 'none';
     if (this.audio) {
       this.audio.pause();
       this.audio.src = '';
