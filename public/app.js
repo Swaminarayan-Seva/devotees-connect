@@ -1072,13 +1072,44 @@ function updateMusicPlayerUi(playerState) {
 
 if (window.musicPlayer) {
   window.musicPlayer.onStateChange = updateMusicPlayerUi;
+  window.musicPlayer.onYouTubeError = async (failedSongId) => {
+    // If an Official YouTube upload blocks embedding (error 101/150), try next search result or iTunes preview
+    const currentList = Array.from(musicResultsList.querySelectorAll('.music-play-btn')).map(
+      (b) => b.dataset.songId
+    );
+    const idx = currentList.indexOf(failedSongId);
+    const nextYt = currentList.slice(idx + 1).find((id) => id && id.startsWith('yt:'));
+    if (nextYt && musicPickerSong) {
+      const nextTitle =
+        musicResultsList.querySelector(`.music-play-btn[data-song-id="${CSS.escape(nextYt)}"]`)
+          ?.closest('.music-track-row')
+          ?.querySelector('strong')?.textContent || musicPickerSong.title;
+      musicTrimTitle.textContent = `🎵 Switching to playable version: ${nextTitle}`;
+      selectMusicForTrim({ id: nextYt, title: nextTitle, artist: 'YouTube Music', duration: musicDuration });
+      return;
+    }
+    if (musicPickerSong?.title) {
+      try {
+        const res = await api(`/api/music/search?q=${encodeURIComponent(musicPickerSong.title)}`);
+        const first = res.songs?.[0];
+        if (first?.id) {
+          musicTrimTitle.textContent = `🎵 ${first.title} — ${first.artist} (Preview)`;
+          selectMusicForTrim(first);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    window.musicPlayer.playSynth(failedSongId, musicTrimStart);
+  };
 }
 
 function selectMusicForTrim(song) {
   musicPickerSong = { id: song.id, title: song.title, artist: song.artist };
-  musicDuration = 30;
+  musicDuration = Number(song.duration) > 0 ? Number(song.duration) : 30;
   musicTrimStart = 0;
-  musicTrimEnd = 30;
+  musicTrimEnd = musicDuration;
   musicTrimTitle.textContent = `🎵 ${song.title} — ${song.artist}`;
   musicTrimPanel.classList.remove('hidden');
   syncMusicTrimControls();

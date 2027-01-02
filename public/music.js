@@ -332,7 +332,7 @@ class MusicPlayer {
       document.body.appendChild(host);
     }
     host.style.cssText =
-      'position:fixed;bottom:16px;right:16px;width:210px;height:118px;z-index:95;border-radius:12px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.2);background:#000;display:block;';
+      'position:fixed;bottom:16px;right:16px;width:240px;height:135px;z-index:120;border-radius:12px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.65);border:2px solid rgba(255,255,255,0.28);background:#000;display:block;';
 
     await this.ensureYouTubeApi();
     if (this.currentSongId !== fullSongId) return;
@@ -349,8 +349,8 @@ class MusicPlayer {
     host.innerHTML = '<div id="yt-audio-iframe"></div>';
     this.ytReady = false;
     this.ytPlayer = new window.YT.Player('yt-audio-iframe', {
-      height: '118',
-      width: '210',
+      height: '135',
+      width: '240',
       videoId,
       playerVars: {
         autoplay: 1,
@@ -386,8 +386,12 @@ class MusicPlayer {
             ev.target.playVideo();
           }
         },
-        onError: () => {
+        onError: (ev) => {
           if (this.currentSongId !== fullSongId) return;
+          if (typeof this.onYouTubeError === 'function') {
+            this.onYouTubeError(fullSongId, ev?.data);
+            return;
+          }
           this.playSynth(fullSongId, this.trimStart);
         },
       },
