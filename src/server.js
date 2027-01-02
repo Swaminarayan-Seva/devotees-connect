@@ -1878,9 +1878,12 @@ app.get('/api/music/search-yt', requireAuth, async (req, res) => {
       for (const c of list) {
         const v = c?.videoRenderer;
         if (!v || !v.videoId || !v.lengthText?.simpleText) continue;
+        const navUrl = v.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url || '';
+        if (navUrl.startsWith('/shorts/')) continue;
         const dur = parseDurationText(v.lengthText.simpleText);
-        if (dur && dur > 1200) continue; // skip >20min streams
+        if (dur && (dur < 45 || dur > 1200)) continue; // skip shorts (<45s) and >20min streams
         const title = v.title?.runs?.map((r2) => r2.text).join('') || 'Unknown Track';
+        if (/#shorts\b/i.test(title)) continue;
         const author = v.ownerText?.runs?.[0]?.text || 'YouTube Music';
         items.push({
           id: `yt:${v.videoId}`,

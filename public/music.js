@@ -332,7 +332,7 @@ class MusicPlayer {
       document.body.appendChild(host);
     }
     host.style.cssText =
-      'position:fixed;bottom:16px;right:16px;width:240px;height:135px;z-index:120;border-radius:12px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.65);border:2px solid rgba(255,255,255,0.28);background:#000;display:block;';
+      'position:fixed;bottom:0;right:0;width:2px;height:2px;opacity:0.02;pointer-events:none;z-index:120;overflow:hidden;display:block;';
 
     await this.ensureYouTubeApi();
     if (this.currentSongId !== fullSongId) return;
@@ -349,8 +349,9 @@ class MusicPlayer {
     host.innerHTML = '<div id="yt-audio-iframe"></div>';
     this.ytReady = false;
     this.ytPlayer = new window.YT.Player('yt-audio-iframe', {
-      height: '135',
-      width: '240',
+      height: '2',
+      width: '2',
+      host: 'https://www.youtube-nocookie.com',
       videoId,
       playerVars: {
         autoplay: 1,
