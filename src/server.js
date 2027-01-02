@@ -1843,6 +1843,62 @@ app.delete('/api/admin/announcement', requireAuth, requireAdmin, async (req, res
   return res.json({ ok: true, announcement: null });
 });
 
+function parseDurationText(str) {
+  if (!str || typeof str !== 'string') return null;
+  const parts = str.split(':').map((n) => Number(n));
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+app.get('/api/music/search-yt', requireAuth, async (req, res) => {
+  const q = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : 'swaminarayan dhun';
+  try {
+    const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+    const r = await fetch(searchUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+    });
+    const html = await r.text();
+    const marker = 'ytInitialData = ';
+    const idx = html.indexOf(marker);
+    if (idx === -1) return res.json({ songs: [] });
+    const sub = html.slice(idx + marker.length);
+    const end = sub.indexOf(';</script>');
+    if (end === -1) return res.json({ songs: [] });
+    const data = JSON.parse(sub.slice(0, end));
+    const sections = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const items = [];
+    for (const sec of sections) {
+      const list = sec?.itemSectionRenderer?.contents || [];
+      for (const c of list) {
+        const v = c?.videoRenderer;
+        if (!v || !v.videoId || !v.lengthText?.simpleText) continue;
+        const dur = parseDurationText(v.lengthText.simpleText);
+        if (dur && dur > 1200) continue; // skip >20min streams
+        const title = v.title?.runs?.map((r2) => r2.text).join('') || 'Unknown Track';
+        const author = v.ownerText?.runs?.[0]?.text || 'YouTube Music';
+        items.push({
+          id: `yt:${v.videoId}`,
+          title,
+          artist: `${author} • ${v.lengthText.simpleText}`,
+          artwork: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+          duration: dur || 180,
+          full: true,
+        });
+        if (items.length >= 20) break;
+      }
+      if (items.length >= 20) break;
+    }
+    res.json({ songs: items });
+  } catch {
+    res.json({ songs: [] });
+  }
+});
+
 app.get('/api/music/search-full', requireAuth, async (req, res) => {
   const q = typeof req.query.q === 'string' && req.query.q.trim() ? req.query.q.trim() : 'swaminarayan';
   try {

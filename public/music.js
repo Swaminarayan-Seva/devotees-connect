@@ -26,6 +26,9 @@ class MusicPlayer {
     this.timer = null;
     this.stateTimer = null;
     this.audio = null;
+    this.ytPlayer = null;
+    this.ytReady = false;
+    this.ytPendingVideoId = null;
     this.loadTimer = null;
     this.currentSongId = null;
     this.step = 0;
@@ -47,6 +50,10 @@ class MusicPlayer {
   }
 
   getDuration() {
+    if (this.ytPlayer && this.ytReady && typeof this.ytPlayer.getDuration === 'function') {
+      const d = this.ytPlayer.getDuration();
+      if (Number.isFinite(d) && d > 0) return d;
+    }
     if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
       return this.audio.duration;
     }
@@ -54,6 +61,9 @@ class MusicPlayer {
   }
 
   getCurrentTime() {
+    if (this.ytPlayer && this.ytReady && typeof this.ytPlayer.getCurrentTime === 'function') {
+      return this.ytPlayer.getCurrentTime() || 0;
+    }
     if (this.audio) return this.audio.currentTime || 0;
     if (this.isSynth) {
       if (!this.playing) return this.synthOffset;
@@ -189,6 +199,12 @@ class MusicPlayer {
     this.playing = true;
     this.startStateTimer();
 
+    if (songIdOrUrl.startsWith('yt:')) {
+      const videoId = songIdOrUrl.slice(3).trim();
+      this.playYouTube(videoId, songIdOrUrl);
+      return;
+    }
+
     if (
       songIdOrUrl.startsWith('http://') ||
       songIdOrUrl.startsWith('https://') ||
@@ -288,9 +304,97 @@ class MusicPlayer {
     this.playSynth(songIdOrUrl, this.trimStart);
   }
 
+  ensureYouTubeApi() {
+    if (window.YT && window.YT.Player) return Promise.resolve();
+    if (this._ytApiPromise) return this._ytApiPromise;
+    this._ytApiPromise = new Promise((resolve) => {
+      const prev = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prev === 'function') prev();
+        resolve();
+      };
+      if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+        const s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        document.head.appendChild(s);
+      }
+    });
+    return this._ytApiPromise;
+  }
+
+  async playYouTube(videoId, fullSongId) {
+    this.isSynth = false;
+    this.ytPendingVideoId = videoId;
+    let host = document.getElementById('yt-audio-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'yt-audio-host';
+      host.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:200px;height:200px;opacity:0.01;pointer-events:none;';
+      document.body.appendChild(host);
+    }
+
+    await this.ensureYouTubeApi();
+    if (this.currentSongId !== fullSongId) return;
+
+    if (this.ytPlayer && this.ytReady) {
+      this.ytPlayer.loadVideoById({ videoId, startSeconds: this.trimStart || 0 });
+      this.ytPlayer.setVolume(85);
+      this.ytPlayer.playVideo();
+      this.emitState();
+      return;
+    }
+
+    host.innerHTML = '<div id="yt-audio-iframe"></div>';
+    this.ytReady = false;
+    this.ytPlayer = new window.YT.Player('yt-audio-iframe', {
+      height: '200',
+      width: '200',
+      videoId,
+      playerVars: {
+        autoplay: 1,
+        controls: 0,
+        disablekb: 1,
+        fs: 0,
+        modestbranding: 1,
+        playsinline: 1,
+        start: Math.floor(this.trimStart || 0),
+      },
+      events: {
+        onReady: (ev) => {
+          this.ytReady = true;
+          if (this.currentSongId !== fullSongId) return;
+          ev.target.setVolume(85);
+          if (this.trimStart > 0) ev.target.seekTo(this.trimStart, true);
+          ev.target.playVideo();
+          this.emitState();
+        },
+        onStateChange: (ev) => {
+          if (this.currentSongId !== fullSongId) return;
+          if (ev.data === window.YT.PlayerState.PLAYING) {
+            this.playing = true;
+            this.emitState();
+          } else if (ev.data === window.YT.PlayerState.PAUSED) {
+            this.playing = false;
+            this.emitState();
+          } else if (ev.data === window.YT.PlayerState.ENDED) {
+            ev.target.seekTo(this.trimStart || 0, true);
+            ev.target.playVideo();
+          }
+        },
+        onError: () => {
+          if (this.currentSongId !== fullSongId) return;
+          this.playSynth(fullSongId, this.trimStart);
+        },
+      },
+    });
+    this.emitState();
+  }
+
   pause() {
     if (!this.currentSongId) return;
-    if (this.audio) {
+    if (this.ytPlayer && this.ytReady) {
+      this.ytPlayer.pauseVideo();
+    } else if (this.audio) {
       this.audio.pause();
     } else if (this.isSynth) {
       this.synthOffset = this.getCurrentTime();
@@ -305,7 +409,10 @@ class MusicPlayer {
 
   resume() {
     if (!this.currentSongId) return;
-    if (this.audio) {
+    if (this.ytPlayer && this.ytReady) {
+      this.playing = true;
+      this.ytPlayer.playVideo();
+    } else if (this.audio) {
       this.playing = true;
       const p = this.audio.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -347,7 +454,10 @@ class MusicPlayer {
     }
     if (duration) target = Math.min(target, Math.max(0, duration - 0.05));
 
-    if (this.audio) {
+    if (this.ytPlayer && this.ytReady) {
+      this.ytPlayer.seekTo(target, true);
+      if (options.keepPlaying && this.playing) this.ytPlayer.playVideo();
+    } else if (this.audio) {
       try {
         this.audio.currentTime = target;
       } catch {
@@ -387,6 +497,13 @@ class MusicPlayer {
     if (this.stateTimer) {
       clearInterval(this.stateTimer);
       this.stateTimer = null;
+    }
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.stopVideo();
+      } catch {
+        // ignore
+      }
     }
     if (this.audio) {
       this.audio.pause();

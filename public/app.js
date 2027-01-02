@@ -174,7 +174,7 @@ const musicUploadPanel = document.getElementById('music-upload-panel');
 const musicFileInput = document.getElementById('music-file-input');
 const musicUrlForm = document.getElementById('music-url-form');
 const musicUrlInput = document.getElementById('music-url-input');
-let musicSourceMode = 'full';
+let musicSourceMode = 'yt';
 const musicTrimPanel = document.getElementById('music-trim-panel');
 const musicTrimTitle = document.getElementById('music-trim-title');
 const musicPlayPauseBtn = document.getElementById('music-playpause-btn');
@@ -1093,9 +1093,11 @@ async function searchSongs(query) {
   musicResultsList.innerHTML = '<div class="chat-list-empty">Searching songs...</div>';
   try {
     const endpoint =
-      musicSourceMode === 'full'
-        ? `/api/music/search-full?q=${encodeURIComponent(query)}`
-        : `/api/music/search?q=${encodeURIComponent(query)}`;
+      musicSourceMode === 'yt'
+        ? `/api/music/search-yt?q=${encodeURIComponent(query)}`
+        : musicSourceMode === 'full'
+          ? `/api/music/search-full?q=${encodeURIComponent(query)}`
+          : `/api/music/search?q=${encodeURIComponent(query)}`;
     const data = await api(endpoint);
     const songs = data.songs || [];
     const fallback = (window.SONGS_LIBRARY || []).map((s) => ({
